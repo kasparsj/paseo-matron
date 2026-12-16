@@ -332,7 +332,7 @@ type Target =
   | { action: "project", id: string }
   | { action: "mission", id: string }
 type NativeControls = {
-  authorize?: () => void, logout?: () => void, hostDevice?: boolean,
+  authorize?: () => void, logout?: () => void, signedIn: boolean, hostDevice?: boolean,
   navigate?: (target: Target) => void,
 }
 
@@ -613,6 +613,7 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
     refresh={() => { if (view) void submit(currentTarget(view)) }}
     controls={{
       authorize: () => { void authorize() },
+      signedIn: !!session.current?.source,
       hostDevice: session.current?.hostDevice,
       logout: () => clear(session.current?.hostDevice ? "Signed out. " + hostWarning :
         "Signed out. Revoke any unused dashboard device in Matron."),
@@ -641,7 +642,7 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
           {(data || !controls) && <Pressable accessibilityRole="button" disabled={refreshing} onPress={refresh} style={styles.button}>
             <Text style={styles.copy}>{refreshing ? "Refreshing…" : "Refresh"}</Text>
           </Pressable>}
-          {data && controls?.logout && <Pressable accessibilityRole="button" onPress={controls.logout} style={styles.button}>
+          {controls?.signedIn && controls.logout && <Pressable accessibilityRole="button" onPress={controls.logout} style={styles.button}>
             <Text style={styles.copy}>Sign out</Text>
           </Pressable>}
         </View>

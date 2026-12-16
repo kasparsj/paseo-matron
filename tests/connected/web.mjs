@@ -286,6 +286,11 @@ test("workspace command keeps one signed dashboard and forgets context on every 
   await project(a).click()
   const release = await Promise.race([held.promise, a.waitForTimeout(5000).then(() => assert.fail("Missing project read"))])
   try {
+    // Replace the command entry while the previous read is still pending.
+    await close(a)
+    await command(a, alpha)
+    await a.getByText("Verifying access to projects…", { exact: true }).waitFor()
+    assert.equal(await context(a).count(), 0)
     await button(a, "Sign out").click()
     await locked(a).waitFor()
     await Promise.race([logout, a.waitForTimeout(3000).then(() => assert.fail("Logout waited for the project read"))])
