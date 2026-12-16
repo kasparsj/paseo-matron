@@ -51,16 +51,28 @@ In standalone mode, use the **Matron** sidebar item on that host. The dashboard 
 
 ### Read a disposable Matron Journal
 
-Use a dedicated private daemon home, outside the repository, controlled only by the operator. The terminal and daemon must be isolated from untrusted processes and agent shells. A paired agent credential **can write** in Matron. The reader stores it in a private file and makes only GET requests after pairing. Do not copy the code, credential, terminal output or home into chat or logs.
+Open **Matron** on the intended Paseo host or go to **Settings → Plugins → Paseo Matron → Journal**. The choice applies to everyone using that host. Anyone with Paseo's daemon management permission can change it. Use a private host and a disposable account for the trial.
 
-Before pairing, install this version or reload it while still in standalone mode. Check that `paseo plugin ls --home "$TRIAL_HOME" paseo-matron` reports `running`. Older versions ignore backend changes. Close any older operator sessions.
+1. Select **Connect remote Journal**. Enter the Journal HTTPS origin, such as `https://journal.example.com`, and your Matron account name.
+2. Select **Get host pairing code**. Approve only that code in native Matron and name the device so you can identify it later.
+3. Select **Check host approval**. Verify the origin, account name, account ID and device ID. Select **Use remote Journal**. Pending local worker attempts must be resolved first.
+4. Open **Matron → Authorize with Matron**. Approve this separate dashboard code in the same account, then select **Check approval**. Open a project or mission. Answer questions in Matron and refresh Paseo.
 
-Start with `status` and resolve every open attempt before switching. Pair with the exact canonical HTTPS origin or a loopback fixture at `http://127.0.0.1:PORT`. Approve the displayed code as a dedicated ordinary agent in native Matron. Check the endpoint, account name, account ID and new device ID before confirming. Reload the plugin on that home after each switch.
+The switch takes effect without a terminal or plugin reload. Other clients see it on their next refresh. Remote mode keeps local SQLite records intact and disables local tools, decisions, dispatch and PR watches. The dashboard needs Web Crypto. It refreshes every 15 seconds and locks after 15 minutes or a failed read.
+
+**Both devices can write in Matron.** The plugin only reads tracker data. Keep the daemon home private and isolate it from untrusted processes and agent shells. Never paste pairing codes or credentials into chat or logs. Sign out and revoke the dashboard device in Matron after use. Check for unused devices after interrupted, canceled or mismatched pairing.
+
+To return, select **Switch to local Journal → Use local Journal**. This forgets the host credential and restores local records. Revoke the host device separately in Matron. Reopen Coordinator sessions to restore their tools. Use `recheck` for interrupted PR checks.
+
+#### Optional terminal commands
+
+Use a private terminal on the host. The following commands are an alternative to the host setup above. Dashboard authorization remains separate.
+
+Start with `status` and resolve every open attempt before switching. Pair with the exact canonical HTTPS origin or a loopback fixture at `http://127.0.0.1:PORT`. Approve the displayed code as a dedicated ordinary agent in native Matron. Check the endpoint, account name, account ID and new device ID before confirming.
 
 ```bash
 node --experimental-strip-types server/connection.ts "${TRIAL_HOME:?}" status
 node --experimental-strip-types server/connection.ts "$TRIAL_HOME" pair "${JOURNAL_ORIGIN:?}" "${ACCOUNT_NAME:?}"
-npm run typecheck && paseo plugin reload --home "$TRIAL_HOME" paseo-matron
 node --experimental-strip-types server/connection.ts "$TRIAL_HOME" projects
 node --experimental-strip-types server/connection.ts "$TRIAL_HOME" project "${PROJECT_ID:?}"
 node --experimental-strip-types server/connection.ts "$TRIAL_HOME" mission "${MISSION_ID:?}"
@@ -68,15 +80,10 @@ node --experimental-strip-types server/connection.ts "$TRIAL_HOME" mission "${MI
 
 Use the returned `pj_` and `ms_` IDs. Find the displayed record number in the same native account. Repeat the command to refresh. Unavailable optional collections appear as `null`. Access errors or outages return no records. No local tools, binding, decisions, dispatch or PR watches operate on connected records.
 
-For the dashboard, open **Matron** on the connected host and select **Authorize with Matron**. Approve only the code you see there in the same Matron account. Give this new device a recognizable name. Select **Check approval**, then open a project or mission. The dashboard needs Web Crypto. It refreshes every 15 seconds and locks after 15 minutes or a failed read.
-
-**Sign out and revoke the dashboard device in Matron.** Sign-out alone leaves that device registered. Each new session requires another approval. Check for leftover devices after interrupted or rejected claims.
-
-To return, revoke the operator device in Matron, then run the following commands. Also revoke any device issued before a canceled or mismatched pairing. Returning to standalone forgets the local credential and restores the original SQLite records. It cannot revoke a remote device. Reopen the dashboard and Coordinator session after reload. If a PR check was in progress when you switched, use `recheck` to replace the discarded result.
+To return to local mode from a terminal, run the following command and revoke the host device in Matron.
 
 ```bash
 node --experimental-strip-types server/connection.ts "${TRIAL_HOME:?}" standalone
-npm run typecheck && paseo plugin reload --home "$TRIAL_HOME" paseo-matron
 ```
 
 ### Select the coordinator

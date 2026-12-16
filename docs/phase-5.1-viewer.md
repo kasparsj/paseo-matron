@@ -8,6 +8,14 @@
 - [Public Journal pairing](https://github.com/MatronHQ/matron-journal/blob/e407d2d0f0d8b77823520d0ef4d4fa6c7e6200e3/src/pairing.js) binds an approved code to the approving account. The separate poll secret allows one claim. The [HTTP handlers](https://github.com/MatronHQ/matron-journal/blob/e407d2d0f0d8b77823520d0ef4d4fa6c7e6200e3/src/http.js) issue an ordinary agent device at claim. Only a native client can approve or revoke it. An account mismatch can therefore leave a device even when the dashboard shows nothing.
 - **No read-only tracker credential was found on the tested revision.** The [protocol test](../tests/connected/protocol.test.mjs) got HTTP 403 for integration credentials on project and mission reads. A paired agent can write. The plugin limits its use to identity and tracker GETs after pairing. A short-lived, read-only grant from Journal would remove the need to create and manually revoke a device per session.
 
+## Switch Journals in Paseo
+
+The [Journal selector](../client/journal-switch.tsx) appears in the dashboard and in [plugin settings](https://paseo.sh/docs/plugins/reference.md#settings-screens). The installed 0.19.2 server and published 0.21.5 server map `plugin.rpc.invoke.request` to `daemon.manage` in `server/authorization/operation-permissions.js`. Treat all daemon managers as trusted to select a host-wide Journal, including its endpoint. This permission alone grants no remote records through the plugin. Never use a host shared with untrusted managers.
+
+The [switch handler](../server/switch.ts) keeps pairing secrets on the server. It gives the initiating screen a temporary ticket for checking approval, replaces it at account verification and requires explicit confirmation within two minutes. The CLI and UI share the same final identity, scope and pending-work checks under the existing selection protocol. Returning to local requires confirmation and works even when Journal is offline. Neither direction migrates data. The host retires previous viewer sessions or local subscriptions and opens the selected backend without a plugin reload. Other screens update on refresh.
+
+The [switch tests](../tests/connected/switch.test.mjs) cover cancellation, account mismatch, expired tickets, concurrent confirmations, stale requests and pending workers. The Chromium harness exercised both directions with a disposable Journal and simulated Paseo UI primitives. A human trial in native Matron and the full Paseo app remains open.
+
 ## How access works
 
 1. After [operator setup](../README.md#read-a-disposable-matron-journal), the ordinary dashboard RPC still returns only the connected scope and denial. Select **Authorize with Matron** to generate a temporary, non-exportable P-256 signing key with [Web Crypto](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/sign). Clients without this support stay locked.

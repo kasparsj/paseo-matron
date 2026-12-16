@@ -118,28 +118,37 @@ export async function connect(
     const accountId = await identity({ endpoint, account, token })
     const verified = { endpoint, account, accountId, deviceId }
     if (!await confirm({ ...verified })) throw Error("Canceled")
-    if (await identity({ endpoint, account, token }) !== accountId) throw Error("Journal account mismatch")
-    const next = { ...verified, mode: "connected" as const, scope: randomUUID(), token }
-    const db = openDatabase(home, before.scope)
-    try {
-      // Exclude writers until the rename invalidates the old scope and its grants.
-      // There are no SQL changes. Closing releases the lock without a second commit.
-      db.exec("BEGIN IMMEDIATE")
-      assertCurrent(db)
-      if (pending(db).length) throw Error("Resolve pending attempts before switching")
-      select(home, before.scope, { ...next, binding: binding(next) })
-    } finally {
-      db.close()
-    }
+    await commitConnection(home, before.scope, verified, token)
     return verified
   }
   throw Error("Pairing expired")
 }
 
+export async function commitConnection(home: string, expected: string, verified: Source, token: string,
+  valid: () => boolean = () => true) {
+  if (await identity({ ...verified, token }) !== verified.accountId) throw Error("Journal account mismatch")
+  const next = { ...verified, mode: "connected" as const, scope: randomUUID(), token }
+  const db = openDatabase(home, expected)
+  try {
+    // Exclude writers until the rename invalidates the old scope and its grants.
+    // There are no SQL changes. Closing releases the lock without a second commit.
+    db.exec("BEGIN IMMEDIATE")
+    assertCurrent(db)
+    if (pending(db).length) throw Error("Resolve pending attempts before switching")
+    if (!valid()) throw Error("Confirmation expired")
+    select(home, expected, { ...next, binding: binding(next) })
+  } finally {
+    db.close()
+  }
+  return next.scope
+}
+
 export function switchStandalone(home: string, expected?: string) {
   const current = backend(home)
   if (current.mode !== "connected" || (expected && current.scope !== expected)) throw Error("Expected connected backend")
-  select(home, current.scope, { mode: "standalone", scope: randomUUID() })
+  const scope = randomUUID()
+  select(home, current.scope, { mode: "standalone", scope })
+  return scope
 }
 
 export async function readConnected(home: string, kind: NativeView["kind"], id?: string) {

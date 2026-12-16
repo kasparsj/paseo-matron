@@ -10,6 +10,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native"
 import { dashboardRpc } from "../shared/dashboard.ts"
 import { viewerRpc } from "../shared/viewer.ts"
 import { createViewer } from "./proof.ts"
+import { JournalSwitch } from "./journal-switch.tsx"
 import type { NativeView } from "../shared/native.ts"
 import type { Project } from "../shared/model.ts"
 
@@ -340,7 +341,7 @@ function currentTarget(view: NativeView): Target {
   return { action: "projects" }
 }
 
-function ConnectedDashboard({ theme, layout, scope }: Pick<PluginScreenProps, "theme" | "layout"> & { scope: string }) {
+function ConnectedDashboard({ theme, layout, scope, journalSwitch }: Pick<PluginScreenProps, "theme" | "layout"> & { scope: string, journalSwitch: ReactNode }) {
   const request = useRpc(viewerRpc)
   const [result, setResult] = useState<NativeState>({ state: "denied" })
   const [busy, setBusy] = useState(false)
@@ -451,7 +452,7 @@ function ConnectedDashboard({ theme, layout, scope }: Pick<PluginScreenProps, "t
     return () => clearTimeout(timer)
   }, [view, submit])
 
-  return <NativeDashboard theme={theme} layout={layout} scope={scope} result={result} refreshing={busy}
+  return <NativeDashboard theme={theme} layout={layout} scope={scope} result={result} refreshing={busy} journalSwitch={journalSwitch}
     refresh={() => { if (view) void submit(currentTarget(view)) }}
     controls={{
       authorize: () => { void authorize() },
@@ -461,8 +462,8 @@ function ConnectedDashboard({ theme, layout, scope }: Pick<PluginScreenProps, "t
     }} />
 }
 
-export function NativeDashboard({ theme, layout, scope, result, refresh, refreshing, controls }: Pick<PluginScreenProps, "theme" | "layout"> & {
-  scope: string, result: NativeState, refresh: () => void, refreshing: boolean, controls?: NativeControls,
+export function NativeDashboard({ theme, layout, scope, result, refresh, refreshing, controls, journalSwitch }: Pick<PluginScreenProps, "theme" | "layout"> & {
+  scope: string, result: NativeState, refresh: () => void, refreshing: boolean, controls?: NativeControls, journalSwitch?: ReactNode,
 }) {
   const styles = useStyles(theme, layout.compact)
   const data = "view" in result && result.view.scope === scope ? result.view : null
@@ -486,6 +487,7 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
           </Pressable>}
         </View>
       </View>
+      {journalSwitch}
       {result.state === "pairing" && <View style={styles.statusBox}>
         <Text style={styles.sectionTitle}>Approve in Matron</Text>
         <Text selectable style={styles.projectTitle}>{result.code}</Text>
@@ -591,9 +593,12 @@ export function DashboardScreen({ host, layout, navigation, theme }: PluginScree
     queryFn: () => readDashboard({ scope }),
     enabled: !unavailable && selection.data?.mode === "standalone",
   })
+  const journalSwitch = !unavailable && !selection.isError && selection.data && <JournalSwitch
+    key={host.id + "/" + selection.data.scope} host={host} theme={theme}
+    mode={selection.data.mode} scope={selection.data.scope} />
   const connected = selection.data?.mode === "connected" ? selection.data : undefined
   if (connected && hostStatus === "online" && !selection.isError) {
-    return <ConnectedDashboard key={host.id + "/" + connected.scope} theme={theme} layout={layout} scope={connected.scope} />
+    return <ConnectedDashboard key={host.id + "/" + connected.scope} theme={theme} layout={layout} scope={connected.scope} journalSwitch={journalSwitch} />
   }
   if (connected || query.data?.mode === "connected" || selection.isError) {
     return <NativeDashboard theme={theme} layout={layout} scope={scope ?? ""}
@@ -633,6 +638,7 @@ export function DashboardScreen({ host, layout, navigation, theme }: PluginScree
         </Pressable>
       </View>
 
+      {journalSwitch}
       {stale && (
         <View style={[styles.statusBox, styles.warningBox]} accessibilityRole="alert">
           <Text style={[styles.sectionTitle, styles.warning]}>

@@ -1,4 +1,4 @@
-// Operator terminal only. Never register enrollment, credentials or tracker reads as plugin RPCs.
+// Private terminal alternative to the Paseo Journal selector.
 import { randomBytes } from "node:crypto"
 import { createInterface } from "node:readline/promises"
 import { connect, readConnected, status, switchStandalone } from "./connected.ts"
@@ -37,7 +37,7 @@ async function main() {
       console.log(code)
     }, async verified => {
       show(verified)
-      console.log("Check the device in Matron. The operator can read records. The dashboard will deny access.")
+      console.log("Check the device in Matron. The operator can read records. Dashboard viewers authorize separately.")
       await confirm("connect")
       return true
     })
@@ -46,7 +46,7 @@ async function main() {
     await confirm("standalone")
     switchStandalone(home, current.scope)
   } else throw Error("Use status, pair ORIGIN ACCOUNT, projects, project ID, mission ID or standalone")
-  console.log("Backend changed. Reload paseo-matron on this daemon and reopen the dashboard.")
+  console.log("Backend changed. Refresh the dashboard and reopen Coordinator sessions.")
 }
 
 main().catch(error => {

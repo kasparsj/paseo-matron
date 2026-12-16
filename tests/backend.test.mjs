@@ -182,9 +182,9 @@ test("late PR replies, approvals, grants, CLI and hooks stay outside the new gen
     assert.match(cli.stderr, /Standalone Journal unavailable/)
   }
   const connected = {}
-  t.after(contribute({ handle: (rpc, run) => { connected[rpc.name] = run } }))
-  assert.deepEqual(Object.keys(connected), ["dashboard", "viewer"])
-  assert.deepEqual(connected.dashboard({}), deny)
+  t.after(contribute({ handle: (rpc, run) => { connected[rpc.name] = run }, addHook() {} }))
+  assert.deepEqual(Object.keys(connected).sort(), ["dashboard", "journal.switch", "operator.execute", "viewer"])
+  assert.deepEqual(connected.dashboard({}, {}), deny)
   assert.equal(dashboardRpc.output.safeParse({ ...deny, projects: [] }).success, false)
   assert.equal(dashboardRpc.input.safeParse({ account: user.name }).success, false)
   assert.equal(calls.length, before)

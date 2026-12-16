@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { createHostClient } from "@getpaseo/client/node"
 import { createViewer } from "../../client/proof.ts"
-import { connect, status, switchStandalone } from "../../server/connected.ts"
+import { status } from "../../server/connected.ts"
 import { openDatabase } from "../../server/database.ts"
 import { Journal } from "../../server/journal.ts"
 import { address, intake } from "../fixture.mjs"
@@ -18,7 +18,7 @@ import { journalFixture } from "./fixture.mjs"
 const exec = promisify(execFile)
 const id = "paseo-matron"
 
-test("installed dashboard approval isolates two clients and follows a native answer until revocation", async t => {
+test("installed plugin switches both ways, isolates dashboard viewers and follows a native answer", async t => {
   const f = await journalFixture(t)
   const root = mkdtempSync("/tmp/matron-installed-")
   const home = join(root, "daemon")
@@ -88,12 +88,26 @@ test("installed dashboard approval isolates two clients and follows a native ans
 
   const initial = f.counts()
   const { alice } = f
-  const source = await connect(home, f.base, alice.name, alice.approve, async () => true)
-  const denied = { mode: "connected", state: "denied", scope: status(home).scope }
+  const [viewer, other] = clients
+  const switchJournal = input => viewer.invokePluginRpc(id, "journal.switch", input)
+  const localScope = (await dashboard(viewer, { scopeOnly: true })).scope
+  const enroll = await switchJournal({ scope: localScope, action: "pair", endpoint: f.base, account: alice.name })
+  assert.equal(enroll.state, "pairing")
+  const check = () => switchJournal({ scope: localScope, action: "check", ticket: enroll.ticket })
+  assert.deepEqual(await check(), { state: "pending" })
+  await alice.approve(enroll.code)
+  const review = await check()
+  assert.equal(review.state, "review")
+  const { source } = review
+  assert.equal(source.accountId, alice.id)
+  assert.deepEqual((await dashboard(other)).projects, local.projects)
+  const connected = await switchJournal({ scope: localScope, action: "confirm", ticket: review.ticket })
+  assert.equal(connected.state, "changed")
+  assert.equal(connected.mode, "connected")
+  assert.equal(connected.scope, status(home).scope)
+  const denied = { mode: "connected", state: "denied", scope: connected.scope }
   const traffic = []
   f.http.on("request", req => traffic.push(req.method + " " + req.url.split("/")[1]))
-  for (const client of clients) assert.deepEqual(await dashboard(client), denied)
-  await load("reload")
   for (const client of clients) {
     assert.deepEqual(await dashboard(client), denied)
     assert.deepEqual(await dashboard(client, { scopeOnly: true }), denied)
@@ -103,7 +117,6 @@ test("installed dashboard approval isolates two clients and follows a native ans
   }
   assert.deepEqual(traffic, [])
 
-  const [viewer, other] = clients
   const rpc = (client, input) => client.invokePluginRpc(id, "viewer", input)
   const proof = await createViewer()
   const otherProof = await createViewer()
@@ -190,9 +203,19 @@ test("installed dashboard approval isolates two clients and follows a native ans
   for (const client of clients) assert.deepEqual(await dashboard(client), denied)
   const logs = await paseo("plugin", "logs", id, "--json")
   assert.ok(!/alice|bob|Which edition|Draft ready|[0-9a-f]{64}|hidden-conversation/i.test(logs))
-  for (const value of [code, session, claim.signature]) assert.ok(!logs.includes(value))
-  switchStandalone(home)
+  for (const value of [code, session, claim.signature, enroll.code, enroll.ticket, review.ticket])
+    assert.ok(!logs.includes(value))
+
+  // Persist the remote choice across a real plugin reload, then return to SQLite over RPC.
   await load("reload")
+  for (const client of clients) assert.deepEqual(await dashboard(client), denied)
+  const preview = await switchJournal({ scope, action: "local" })
+  assert.equal(preview.state, "local")
+  assert.deepEqual(await dashboard(other), denied)
+  const restored = await switchJournal({ scope, action: "confirm", ticket: preview.ticket })
+  assert.equal(restored.state, "changed")
+  assert.equal(restored.mode, "standalone")
+  assert.notEqual(restored.scope, localScope)
   for (const client of clients) {
     assert.deepEqual((await dashboard(client)).projects, local.projects)
     assert.equal((await client.fetchAgents()).entries.length, 0)
