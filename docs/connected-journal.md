@@ -1,6 +1,6 @@
 # Phase 5 proposal — use an existing Matron Journal
 
-**Target experience.** Start a project in Matron, inspect it in Paseo, contribute a result and close Paseo. The same project, mission, milestone and coordinator must still be usable in Matron. The reverse path should work without requiring an active Paseo installation for ordinary Matron work. The [implemented subset](phase-5-implementation.md) pairs a device and reads existing records through a private operator terminal. SQLite remains the default. All connected dashboard viewers are denied. Contributions and two-way use remain proposals.
+**Target experience.** Start a project in Matron, inspect it in Paseo, contribute a result and close Paseo. The same project, mission, milestone and coordinator must still be usable in Matron. The reverse path should work without requiring an active Paseo installation for ordinary Matron work. The [implemented subset](phase-5-implementation.md) pairs a device and reads existing records through a private operator terminal. SQLite remains the default. The [dashboard trial](phase-5.1-viewer.md) requires independent Matron approval for each session. Contributions and two-way use remain proposals.
 
 ## Decision
 

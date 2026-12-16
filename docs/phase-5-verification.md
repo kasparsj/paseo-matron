@@ -1,5 +1,7 @@
 # Phase 5 operator-only verification
 
+This report describes the operator-only baseline at `2575a2f`. See [Phase 5.1](phase-5.1-viewer.md) for the later dashboard authorization flow and updated installed test.
+
 16 December 2026 · Ubuntu · Node 22.22.0 · Paseo 0.19.2
 
 **Operator reads passed. The connected dashboard remains closed to everyone.** Two clients on one installed daemon received only the backend mode, a non-secret scope and the denied state. The private terminal showed the native question, then cleared it on the first successful project read after a scripted native answer. An authorized dashboard refresh remains unproved.

@@ -1,5 +1,7 @@
 # Phase 5 operator-only implementation
 
+This report describes the operator-only baseline at `2575a2f`. See [Phase 5.1](phase-5.1-viewer.md) for the later dashboard authorization flow and updated installed test.
+
 **Operator reads passed. The connected dashboard remains blocked.** On Paseo 0.19.2, two different clients of one test daemon received the same denial. Neither could read the paired account. A private operator terminal could read the same two missions before and after the native fixture answered a question. No tracker update or worker start came from Paseo.
 
 Tested on Ubuntu with Node 22.22.0, Paseo 0.19.2 and changes on top of `6da7616024b1e8e8cb4974b3a8eac0851f5f491c`. Public Journal was a clean temporary checkout of [MatronHQ/matron-journal e407d2d](https://github.com/MatronHQ/matron-journal/tree/e407d2d0f0d8b77823520d0ef4d4fa6c7e6200e3) with existing dependencies. Test accounts, approvals and terminal input were scripted. See [operator commands](../README.md#read-a-disposable-matron-journal), [independent verification](phase-5-verification.md) and [agreed workflow](phase-5-workflow.md).

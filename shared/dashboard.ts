@@ -6,7 +6,7 @@ const scope = z.string().min(1)
 const standalone = z.strictObject({ mode: z.literal("standalone"), scope })
 const denied = z.strictObject({ mode: z.literal("connected"), scope, state: z.literal("denied") })
 
-// Only the local schema can carry records over RPC. A scope separates caches, never authorizes a viewer.
+// Connected records require the separate signed viewer RPC. A scope only separates caches.
 export const dashboardRpc = defineRpc({
   name: "dashboard",
   input: z.strictObject({ scopeOnly: z.literal(true).optional(), scope: scope.optional() }),

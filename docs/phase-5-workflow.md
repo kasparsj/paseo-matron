@@ -4,7 +4,7 @@
 
 The [protocol experiment](connected-journal-probe.md) established what a paired agent can do. It did not establish which Paseo viewers may see the paired account's records. Resolve that before releasing a dashboard. Follow the [architecture decision](connected-journal.md) and [product acceptance cases](phase-5-product-review.md#smallest-next-slice-and-acceptance-criteria).
 
-**Current status.** [Operator verification](phase-5-verification.md) covers 5A and 5B with scripted approval. Step 5C remains blocked by viewer authorization. Only synthetic records have exercised the connected layout. Release 1 acceptance is still open.
+**Current status.** [Operator verification](phase-5-verification.md) covers 5A and 5B with scripted approval. [Phase 5.1](phase-5.1-viewer.md) demonstrates 5C with separate signed viewer requests, a disposable Journal and scripted approvals. Human verification in the installed UI remains open. Release 1 acceptance is still open.
 
 ## Original work assignments
 

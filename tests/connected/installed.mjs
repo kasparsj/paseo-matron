@@ -8,6 +8,7 @@ import test from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import { createHostClient } from "@getpaseo/client/node"
+import { createViewer } from "../../client/proof.ts"
 import { connect, status, switchStandalone } from "../../server/connected.ts"
 import { openDatabase } from "../../server/database.ts"
 import { Journal } from "../../server/journal.ts"
@@ -17,7 +18,7 @@ import { journalFixture } from "./fixture.mjs"
 const exec = promisify(execFile)
 const id = "paseo-matron"
 
-test("two installed dashboard clients are denied while the terminal follows a native answer", async t => {
+test("installed dashboard approval isolates two clients and follows a native answer until revocation", async t => {
   const f = await journalFixture(t)
   const root = mkdtempSync("/tmp/matron-installed-")
   const home = join(root, "daemon")
@@ -102,6 +103,55 @@ test("two installed dashboard clients are denied while the terminal follows a na
   }
   assert.deepEqual(traffic, [])
 
+  const [viewer, other] = clients
+  const rpc = (client, input) => client.invokePluginRpc(id, "viewer", input)
+  const proof = await createViewer()
+  const otherProof = await createViewer()
+  const { scope } = denied
+  const pairing = await rpc(viewer, { scope, action: "start", publicKey: proof.publicKey })
+  assert.equal(pairing.state, "pairing")
+  assert.ok(pairing.expiresAt > Date.now())
+  const { code, session } = pairing
+  let seq = 0
+  async function signed(action, id) {
+    const request = { scope, session, seq: ++seq, action }
+    if (id !== undefined) request.id = id
+    return { ...request, signature: await proof.sign(scope, session, seq, action, id) }
+  }
+  assert.deepEqual(await rpc(viewer, await signed("claim")), { state: "pending" })
+  await alice.approve(code)
+  const claim = await signed("claim")
+  let requestCount = traffic.length
+  const wrongKey = await otherProof.sign(scope, session, claim.seq, claim.action)
+  assert.deepEqual(await rpc(other, { ...claim, signature: wrongKey }), { state: "denied" })
+  assert.deepEqual(await dashboard(other), denied)
+  assert.equal(traffic.length, requestCount)
+  const authorized = await rpc(viewer, claim)
+  assert.equal(authorized.state, "ready")
+  assert.ok(authorized.expiresAt > Date.now())
+  assert.equal(authorized.view.kind, "projects")
+  assert.equal(authorized.view.source.accountId, alice.id)
+  assert.notEqual(authorized.view.source.deviceId, source.deviceId)
+  assert.deepEqual(authorized.view.projects.map(p => p.id), [alice.project.id])
+  requestCount = traffic.length
+  assert.deepEqual(await rpc(other, claim), { state: "denied" })
+  assert.equal(traffic.length, requestCount)
+  assert.deepEqual(await dashboard(other), denied)
+  const opened = await rpc(viewer, await signed("project", alice.project.id))
+  assert.equal(opened.state, "ready")
+  assert.equal(opened.view.project.id, alice.project.id)
+  assert.deepEqual(opened.view.questions.map(q => q.id), [f.question.id])
+  assert.deepEqual(opened.view.missions.map(m => m.id).sort(), [alice.mission.id, f.second.id].sort())
+  const openedMission = await rpc(viewer, await signed("mission", alice.mission.id))
+  assert.equal(openedMission.state, "ready")
+  assert.equal(openedMission.view.mission.id, alice.mission.id)
+  assert.deepEqual(openedMission.view.milestones.map(m => m.id), [f.milestone.id])
+  assert.ok(!JSON.stringify(openedMission).includes("hidden-conversation"))
+  assert.deepEqual(traffic.filter(request => request !== "GET me"), [
+    "POST pair", "POST pair", "POST pair", "POST pair", "GET projects", "GET projects", "GET missions",
+  ])
+  traffic.length = 0
+
   // util-linux script supplies a private pseudo-terminal for read-only commands.
   async function read(kind, record) {
     const cmd = 'node --no-warnings --experimental-strip-types server/connection.ts "$PASEO_HOME" "$KIND" "$RECORD"'
@@ -118,19 +168,29 @@ test("two installed dashboard clients are denied while the terminal follows a na
   assert.deepEqual(f.counts(), initial)
   await f.answer()
   const answered = f.counts()
+  const dashboardRefresh = await rpc(viewer, await signed("project", alice.project.id))
+  assert.equal(dashboardRefresh.state, "ready")
+  assert.equal(dashboardRefresh.view.project.id, opened.view.project.id)
+  assert.deepEqual(dashboardRefresh.view.missions, opened.view.missions)
+  assert.deepEqual(dashboardRefresh.view.milestones, opened.view.milestones)
+  assert.deepEqual(dashboardRefresh.view.questions, [])
   const refreshed = await read("project", alice.project)
   assert.deepEqual(refreshed.questions, [])
   assert.deepEqual(refreshed.missions.map(m => m.id).sort(), [alice.mission.id, f.second.id].sort())
   assert.equal(refreshed.project.id, alice.project.id)
   assert.deepEqual(refreshed.milestones, before.milestones)
   assert.deepEqual(traffic.filter(request => request !== "GET me"), [
-    "GET projects", "GET missions", "POST items", "GET projects",
+    "GET projects", "GET missions", "POST items", "GET projects", "GET projects",
   ])
   assert.equal((await f.call(alice.token, "/coordinator")).convo_id, alice.convo)
+  await alice.revoke(authorized.view.source.deviceId)
+  assert.deepEqual(await rpc(viewer, await signed("project", alice.project.id)), { state: "denied" })
+  assert.deepEqual(await rpc(viewer, await signed("projects")), { state: "denied" })
   await alice.revoke(source.deviceId)
   for (const client of clients) assert.deepEqual(await dashboard(client), denied)
   const logs = await paseo("plugin", "logs", id, "--json")
   assert.ok(!/alice|bob|Which edition|Draft ready|[0-9a-f]{64}|hidden-conversation/i.test(logs))
+  for (const value of [code, session, claim.signature]) assert.ok(!logs.includes(value))
   switchStandalone(home)
   await load("reload")
   for (const client of clients) {

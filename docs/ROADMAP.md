@@ -10,7 +10,7 @@ Phase 1 passed on a disposable Ubuntu daemon with scripted agents and fixture ap
 
 ## Where the investigation stands
 
-The [Phase 5 operator trial](phase-5-verification.md) passed against a disposable public Journal. The connected dashboard denies every caller. Release 1 acceptance and [authenticated standalone acceptance](phase-4-acceptance.md) remain open.
+The [Phase 5 operator trial](phase-5-verification.md) passed against a disposable public Journal. The [Phase 5.1 dashboard](phase-5.1-viewer.md) passed separate SDK and Chromium trials with scripted approval. Release 1 acceptance and [authenticated standalone acceptance](phase-4-acceptance.md) remain open.
 
 Start with the [manual trial plan](manual-trial.md). Use one Paseo-owned Journal on Ubuntu for the trial. The [independent Phase 2 checks](phase-2-dispatch-results.md) support one opening send over the tested Ubuntu Codex SDK route. The [operator trial](phase-2.5-results.md) used simulated terminal input and scripted model replies. The [Coordinator trial](phase-3-results.md) exercised the manual scenario separately. Keep privileged actions outside the plugin without an isolated operator account. Long-term Ubuntu availability remains untested.
 
@@ -146,8 +146,8 @@ The [product review](phase-5-product-review.md) and [implementation plan](connec
 - [x] Prove [pairing, shared mission updates and revocation](connected-journal-probe.md) against an isolated public Journal.
 - [x] Verify the endpoint, paired device and account in a private operator terminal. Test revocation, delayed responses, private records and switching back to unchanged standalone work.
 - [x] Read an existing project and pending question as the operator. A native fixture answer cleared the question on refresh with stable mission IDs, no launches and no coordinator change. See [Release 1 evidence](phase-5-implementation.md).
-- [ ] Establish server-verified Matron entitlement for each Paseo viewer. The installed plugin denies all connected dashboard callers. Only synthetic records have exercised the connected layout.
-- [ ] After viewer isolation passes, repeat the native question, interruption and recovery scenario in the authorized dashboard. Review publication separately.
+- [x] Verify individual Matron approvals, signed requests, viewer isolation, native answer refresh and revocation in [Phase 5.1](phase-5.1-viewer.md).
+- [ ] Repeat the native question, interruption and recovery scenario with human approval in the installed dashboard and native app. Verify device cleanup. Review publication separately.
 - [ ] Contribute one attributed milestone to an existing mission. Verify retries, interruption and ownership changes cannot duplicate it.
 - [ ] Close Paseo and continue in Matron. Reconnect and verify the same records. Reassess deeper automation only after that trial.
 

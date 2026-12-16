@@ -35,7 +35,7 @@ I classified the primary outcome of each procedure (`matron-bridge-private/coord
 
 ## Compatibility with existing Matron installations
 
-[Phase 5](phase-5-implementation.md) adds optional pairing and read-only access to existing projects and missions from a trusted operator terminal. SQLite remains the default. The connected dashboard denies every viewer until Paseo can verify individual access.
+[Phase 5](phase-5-implementation.md) adds optional pairing and read-only access to existing projects and missions from a trusted operator terminal. SQLite remains the default. [Phase 5.1](phase-5.1-viewer.md) adds separately approved dashboard reads. Each session creates a write-capable agent device that must be revoked in Matron.
 
 ## What's outside the current roadmap
 

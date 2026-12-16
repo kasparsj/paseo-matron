@@ -1,6 +1,8 @@
 import { watch as watchFiles } from "node:fs"
 import { join } from "node:path"
 import type { PluginServerContext } from "@getpaseo/plugin/server"
+import { viewers } from "./server/viewer.ts"
+import { viewerRpc } from "./shared/viewer.ts"
 import { execute } from "./server/actions.ts"
 import { backend, directory } from "./server/backend.ts"
 import { openDatabase } from "./server/database.ts"
@@ -20,7 +22,9 @@ export default function contribute(server: PluginServerContext) {
       if (current.mode !== "connected") throw Error("Matron backend changed. Reload the plugin.")
       return denied(current.scope)
     })
-    return () => {}
+    const sessions = viewers(home!, selected.scope)
+    server.handle(viewerRpc, sessions.handle)
+    return sessions.close
   }
 
   const journal = new Journal(openDatabase(home, selected.scope))

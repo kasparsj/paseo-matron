@@ -12,7 +12,7 @@ Paseo Matron is a Paseo plugin for coordinating work across repositories and mac
 
 Paseo Matron is aimed at people who already use Paseo and want Matron’s project coordination workflow inside it. Paseo provides conversations, agent providers, workspaces, worktrees, messaging and runtime permission prompts.
 
-**If you already use Matron**, a [private operator terminal](#read-a-disposable-matron-journal) can read existing projects, missions, questions and milestones on the tested public Journal. Answer in native Matron and repeat the read. **The connected dashboard denies every viewer** because Paseo 0.19.2 cannot establish which Matron account a caller may see. The default standalone workflow below still uses local SQLite offline. See the [implementation and release limits](docs/phase-5-implementation.md) and [connected mode design](docs/connected-journal.md).
+**If you already use Matron**, the [connected trial](#read-a-disposable-matron-journal) reads existing projects, missions, questions and milestones in a private terminal or a separately authorized dashboard. Answer in Matron and refresh Paseo. The dashboard is read-only, but each approval creates a **write-capable Matron device**. Use a disposable account and revoke the device afterward. Standalone mode still uses SQLite offline. See [dashboard authorization and test limits](docs/phase-5.1-viewer.md).
 
 | Workflow | Matron today | Paseo Matron MVP | Later plans |
 | --- | --- | --- | --- |
@@ -68,7 +68,11 @@ node --experimental-strip-types server/connection.ts "$TRIAL_HOME" mission "${MI
 
 Use the returned `pj_` and `ms_` IDs. Find the displayed record number in the same native account. Repeat the command to refresh. Unavailable optional collections appear as `null`. Access errors or outages return no records. No local tools, binding, decisions, dispatch or PR watches operate on connected records.
 
-To return, revoke the device in Matron, then run the following commands. Also revoke any device issued before a canceled or mismatched pairing. Returning to standalone forgets the local credential and restores the original SQLite records. It cannot revoke a remote device. Reopen the dashboard and Coordinator session after reload. If a PR check was in progress when you switched, use `recheck` to replace the discarded result.
+For the dashboard, open **Matron** on the connected host and select **Authorize with Matron**. Approve only the code you see there in the same Matron account. Give this new device a recognizable name. Select **Check approval**, then open a project or mission. The dashboard needs Web Crypto. It refreshes every 15 seconds and locks after 15 minutes or a failed read.
+
+**Sign out and revoke the dashboard device in Matron.** Sign-out alone leaves that device registered. Each new session requires another approval. Check for leftover devices after interrupted or rejected claims.
+
+To return, revoke the operator device in Matron, then run the following commands. Also revoke any device issued before a canceled or mismatched pairing. Returning to standalone forgets the local credential and restores the original SQLite records. It cannot revoke a remote device. Reopen the dashboard and Coordinator session after reload. If a PR check was in progress when you switched, use `recheck` to replace the discarded result.
 
 ```bash
 node --experimental-strip-types server/connection.ts "${TRIAL_HOME:?}" standalone

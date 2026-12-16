@@ -69,7 +69,7 @@ function get(c: Pick<Connection, "endpoint" | "token">, path: string) {
   })
 }
 
-async function identity(c: Pick<Connection, "endpoint" | "token" | "account">) {
+export async function identity(c: Pick<Connection, "endpoint" | "token" | "account">) {
   const me = z.object({ user: z.object({ id: z.int().positive(), name: z.string().min(1) }) })
     .safeParse(await get(c, "/me"))
   if (!me.success || me.data.user.name !== c.account) throw Error("Journal account mismatch")
@@ -85,6 +85,18 @@ const claim = z.discriminatedUnion("status", [
   z.object({ status: z.literal("approved"), token: secret, device_id: z.int().positive() }),
 ])
 
+export async function startPair(endpoint: string) {
+  const result = start.safeParse(await pair(endpoint, "/pair/start", {}))
+  if (!result.success) throw Error("Invalid pairing response")
+  return result.data
+}
+
+export async function claimPair(endpoint: string, poll_token: string) {
+  const reply = claim.safeParse(await pair(endpoint, "/pair/claim", { poll_token }))
+  if (!reply.success) throw Error("Invalid pairing response")
+  return reply.data
+}
+
 export async function connect(
   home: string, endpoint: string, account: string,
   approve: (code: string) => Promise<void>, confirm: (verified: Source) => Promise<boolean>,
@@ -93,19 +105,16 @@ export async function connect(
   const before = status(home)
   if (before.mode !== "standalone" || !account) throw Error("Select standalone first and specify the account")
   if (before.pending.length) throw Error("Resolve pending attempts before switching")
-  const result = start.safeParse(await pair(endpoint, "/pair/start", {}))
-  if (!result.success) throw Error("Invalid pairing response")
-  const { pair_code, poll_token, expires_in } = result.data
+  const { pair_code, poll_token, expires_in } = await startPair(endpoint)
   const expires = Date.now() + expires_in * 1000
   await approve(pair_code)
   while (Date.now() < expires) {
-    const reply = claim.safeParse(await pair(endpoint, "/pair/claim", { poll_token }))
-    if (!reply.success) throw Error("Invalid pairing response")
-    if (reply.data.status === "pending") {
+    const reply = await claimPair(endpoint, poll_token)
+    if (reply.status === "pending") {
       await delay(2000)
       continue
     }
-    const { token, device_id: deviceId } = reply.data
+    const { token, device_id: deviceId } = reply
     const accountId = await identity({ endpoint, account, token })
     const verified = { endpoint, account, accountId, deviceId }
     if (!await confirm({ ...verified })) throw Error("Canceled")
@@ -136,6 +145,11 @@ export function switchStandalone(home: string, expected?: string) {
 export async function readConnected(home: string, kind: NativeView["kind"], id?: string) {
   const c = backend(home)
   if (c.mode !== "connected") throw Error("Select connected mode first")
+  return readDevice(home, c, kind, id)
+}
+
+export async function readDevice(home: string, c: Source & { token: string, scope: string },
+  kind: NativeView["kind"], id?: string) {
   let path
   if (kind === "projects" && id === undefined) path = "/projects"
   else if (kind === "project" && projectId.safeParse(id).success) path = "/projects/" + id
