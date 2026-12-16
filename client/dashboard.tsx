@@ -1,16 +1,19 @@
 import {
   type PluginScreenProps,
+  usePaseo,
   useRpc,
+  useWorkspace,
 } from "@getpaseo/plugin/client"
 import { ExternalLink, ScrollView } from "@getpaseo/plugin/client/ui"
 import { useQuery } from "@tanstack/react-query"
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { Pressable, StyleSheet, Text, View } from "react-native"
 import { dashboardRpc } from "../shared/dashboard.ts"
 import { firstViewerRpc, viewerRpc } from "../shared/viewer.ts"
 import { createViewer } from "./proof.ts"
 import { firstProjects, sameSource, type Approval, type DashboardSession } from "./approval.ts"
 import { JournalSwitch, useSelection } from "./journal-switch.tsx"
+import { matchesWorkspace, type WorkspaceNavigation, type WorkspaceRequest } from "./workspace.ts"
 import type { NativeView } from "../shared/native.ts"
 import type { Project } from "../shared/model.ts"
 
@@ -339,40 +342,94 @@ function currentTarget(view: NativeView): Target {
   return { action: "projects" }
 }
 
+function matchesTarget(view: NativeView, target: Target) {
+  if (view.kind !== target.action) return false
+  if (view.kind === "project") return (view.mergedFrom?.id ?? view.project.id) === target.id
+  if (view.kind === "mission") return view.mission.id === target.id
+  return true
+}
+
 const expired = "Your approval expired. Authorize again to continue."
 const hostWarning = "Revoking the host device in Matron blocks access for everyone on this host."
+const rerunWorkspaceCommand = "Run Open Matron for this workspace again once the dashboard is unlocked."
+type DashboardEntry = { version: number, lookup?: string }
 
-function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalSwitch }: Pick<PluginScreenProps, "theme" | "layout"> & {
-  scope: string, serverId: string, approval: Approval, journalSwitch: ReactNode,
+function WorkspaceContext({ request, hostLabel, theme, layout, show, discard }: Pick<PluginScreenProps, "theme" | "layout"> & {
+  request: WorkspaceRequest, hostLabel: string, show: boolean, discard: (request: WorkspaceRequest) => void,
 }) {
+  const styles = useStyles(theme, layout.compact)
+  const paseo = usePaseo()
+  const workspace = useWorkspace(request.ref)
+  const matches = workspace?.hostId === request.ref.hostId && matchesWorkspace(request, workspace)
+  const [verified, setVerified] = useState(false)
+
+  useLayoutEffect(() => {
+    if (!matches) discard(request)
+  }, [matches, request, discard])
+
+  useEffect(() => {
+    let active = true
+    void Promise.resolve().then(async () => {
+      if (!active) return
+      const current = await paseo.workspaces.ref(request.ref).refresh()
+      if (!active) return
+      if (matchesWorkspace(request, current)) setVerified(true)
+      else discard(request)
+    }).catch(() => { if (active) discard(request) })
+    return () => { active = false }
+  }, [paseo, request, discard])
+
+  if (!show || !verified || !matches || !workspace) return null
+  return <Text style={styles.description}>
+    {hostLabel} · {workspace.projectDisplayName} · {workspace.title ?? workspace.name} ({workspace.id.slice(-8)})
+  </Text>
+}
+
+function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitch, entry, workspaceEntry,
+  navigationVersion, discardWorkspace }: Pick<PluginScreenProps, "theme" | "layout" | "host"> & {
+  scope: string, approval: Approval, journalSwitch: ReactNode, entry: DashboardEntry,
+  workspaceEntry?: WorkspaceRequest | "locked", navigationVersion: WorkspaceNavigation["version"],
+  discardWorkspace: (request?: WorkspaceRequest) => void,
+}) {
+  const serverId = host.id
   const request = useRpc(viewerRpc)
   const first = useRpc(firstViewerRpc)
   const read = useRpc(dashboardRpc)
   const [result, setResult] = useState<NativeState>({ state: "denied" })
+  const [presented, setPresented] = useState(entry)
   const [busy, setBusy] = useState(false)
-  const active = useRef(false)
+  const active = useRef<object | null>(null)
   const inFlight = useRef(false)
   const session = useRef<DashboardSession | null>(null)
+  const latestEntry = useRef(entry)
+  useLayoutEffect(() => { latestEntry.current = entry }, [entry])
 
   const close = useCallback(() => {
     const current = session.current
     session.current = null
     inFlight.current = false
-    if (!current || (current.expiresAt !== undefined && current.expiresAt <= Date.now())) return
-    const seq = ++current.seq
-    void current.viewer.sign(scope, current.id, seq, "logout")
-      .then(signature => request({ action: "logout", scope, session: current.id, seq, signature }))
-      .catch(() => {})
-  }, [scope, request])
+    if (!current) return
+    approval.invalidate(current)
+    void (async () => {
+      await current.reading
+      if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) return
+      const seq = ++current.seq
+      const signature = await current.viewer.sign(scope, current.id, seq, "logout")
+      await request({ action: "logout", scope, session: current.id, seq, signature })
+    })().catch(() => {})
+  }, [approval, scope, request])
 
   const clear = useCallback((message?: string) => {
     close()
+    discardWorkspace()
     setBusy(false)
     setResult({ state: "denied", message })
-  }, [close])
+  }, [close, discardWorkspace])
 
   async function authorize() {
-    if (!active.current || inFlight.current || session.current) return
+    const mounted = active.current
+    if (!mounted || inFlight.current || session.current || approval.marker(serverId)) return
+    const live = () => active.current === mounted
     inFlight.current = true
     setBusy(true)
     try {
@@ -380,14 +437,14 @@ function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalS
       try {
         viewer = await createViewer()
       } catch {
-        if (active.current) setResult({
+        if (live()) setResult({
           state: "unavailable", message: "This Paseo client does not support secure dashboard authorization.",
         })
         return
       }
-      if (!active.current) return
+      if (!live()) return
       const response = await request({ scope, action: "start", publicKey: viewer.publicKey })
-      if (!active.current) return
+      if (!live()) return
       if (response.state !== "pairing" || response.expiresAt <= Date.now()) {
         clear("Matron could not start authorization. Try again.")
         return
@@ -395,17 +452,21 @@ function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalS
       session.current = { viewer, id: response.session, seq: 0, expiresAt: response.expiresAt }
       setResult({ state: "pairing", code: response.code, expiresAt: response.expiresAt, pending: false })
     } catch {
-      if (active.current) clear("Matron could not start authorization. Try again.")
+      if (live()) clear("Matron could not start authorization. Try again.")
     } finally {
-      inFlight.current = false
-      if (active.current) setBusy(false)
+      if (live()) {
+        inFlight.current = false
+        setBusy(false)
+      }
     }
   }
 
   const submit = useCallback(async (target: Target) => {
     const { action, id } = target
     const current = session.current
+    const requested = latestEntry.current
     if (!active.current || !current || inFlight.current) return
+    if (action !== "claim" && (!current.source || requested.version !== navigationVersion())) return
     if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) {
       clear(expired)
       return
@@ -418,20 +479,28 @@ function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalS
       const seq = current.seq + 1
       const signature = await current.viewer.sign(scope, current.id, seq, action, id)
       if (!active.current || session.current !== current) return
+      if (action !== "claim" && !current.source) return
+      if (action !== "claim" && requested.version !== navigationVersion()) return
+      if (action !== "claim" && action !== "projects" && requested !== latestEntry.current) return
       if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) return clear(expired)
       current.seq = seq
       const response = await request({ ...target, scope, session: current.id, seq, signature })
       // A failed read must also lock a session parked during navigation.
       const ready = response.state === "ready" && response.view.scope === scope &&
         (action === "claim" ? response.view.kind === "projects" :
-          current.source && sameSource(response.view.source, current.source))
+          current.source && sameSource(response.view.source, current.source) && matchesTarget(response.view, target))
       if (!ready && current.source) approval.invalidate(current)
       if (!active.current || session.current !== current) return
       if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) {
         clear(expired)
       } else if (ready) {
-        current.source = response.view.source
-        current.expiresAt = undefined
+        if (action === "claim") {
+          current.source = response.view.source
+          current.expiresAt = undefined
+          if (!approval.activate(serverId, scope, current)) return clear()
+        } else if (requested.version !== navigationVersion() ||
+          (action !== "projects" && requested !== latestEntry.current)) return
+        setPresented(latestEntry.current)
         setResult({ state: "ready", view: response.view })
       } else if (response.state === "pending" && action === "claim") {
         setResult(previous => previous.state === "pairing" ? { ...previous, pending: true } : previous)
@@ -451,13 +520,14 @@ function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalS
         setBusy(false)
       }
     }
-  }, [approval, scope, request, clear])
+  }, [approval, serverId, scope, request, clear, navigationVersion])
 
   useEffect(() => {
-    active.current = true
+    active.current = {}
     let mounted = true
     function stop() {
-      mounted = active.current = false
+      mounted = false
+      active.current = null
       const current = session.current
       if (current?.source) {
         approval.park(serverId, scope, current)
@@ -479,6 +549,7 @@ function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalS
         await resumed.reading
         if (!mounted || session.current !== resumed) return
         if (!resumed.source) return clear("Matron could not verify access. Authorize again to continue.")
+        setBusy(false)
         await submit({ action: "projects" })
         return
       }
@@ -498,8 +569,10 @@ function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalS
         if (!live()) return
         current.source = view.source
         current.expiresAt = undefined
+        if (!approval.activate(serverId, scope, current)) return clear()
         inFlight.current = false
         setBusy(false)
+        setPresented(latestEntry.current)
         setResult({ state: "ready", view })
       } catch {
         if (live()) clear("Could not verify first access. Authorize this dashboard separately. " + hostWarning)
@@ -523,13 +596,25 @@ function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalS
     return approval.schedule(() => { void submit({ action: "claim" }) }, 2000)
   }, [approval, busy, result, submit])
 
-  const view = result.state === "ready" ? result.view : undefined
+  const view = result.state === "ready" && session.current?.source &&
+    presented.version === entry.version && (result.view.kind === "projects" || presented === entry) ? result.view : undefined
+  useEffect(() => {
+    if (!busy && !view && session.current?.source) void submit({ action: "projects" })
+  }, [entry, view, busy, submit])
+
   useEffect(() => {
     if (!view) return
     return approval.schedule(() => { void submit(currentTarget(view)) }, 15000)
   }, [approval, view, submit])
 
-  return <NativeDashboard theme={theme} layout={layout} scope={scope} result={result} refreshing={busy} journalSwitch={journalSwitch}
+  const workspaceContext = workspaceEntry === "locked" ? rerunWorkspaceCommand :
+    workspaceEntry && approval.marker(serverId) === workspaceEntry.marker
+      ? <WorkspaceContext key={entry.lookup} request={workspaceEntry} hostLabel={host.label} theme={theme}
+        layout={layout} show={!!view} discard={discardWorkspace} />
+      : undefined
+  return <NativeDashboard theme={theme} layout={layout} scope={scope}
+    result={result.state === "ready" && !view ? { state: "opening" } : result}
+    refreshing={busy} journalSwitch={journalSwitch} workspaceContext={workspaceContext}
     refresh={() => { if (view) void submit(currentTarget(view)) }}
     controls={{
       authorize: () => { void authorize() },
@@ -540,8 +625,9 @@ function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalS
     }} />
 }
 
-export function NativeDashboard({ theme, layout, scope, result, refresh, refreshing, controls, journalSwitch }: Pick<PluginScreenProps, "theme" | "layout"> & {
+export function NativeDashboard({ theme, layout, scope, result, refresh, refreshing, controls, journalSwitch, workspaceContext }: Pick<PluginScreenProps, "theme" | "layout"> & {
   scope: string, result: NativeState, refresh: () => void, refreshing: boolean, controls?: NativeControls, journalSwitch?: ReactNode,
+  workspaceContext?: ReactNode,
 }) {
   const styles = useStyles(theme, layout.compact)
   const data = "view" in result && result.view.scope === scope ? result.view : null
@@ -566,6 +652,7 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
         </View>
       </View>
       {journalSwitch}
+      {typeof workspaceContext === "string" ? <Text style={styles.description}>{workspaceContext}</Text> : workspaceContext}
       {result.state === "pairing" && <View style={styles.statusBox}>
         <Text style={styles.sectionTitle}>Approve in Matron</Text>
         <Text selectable style={styles.projectTitle}>{result.code}</Text>
@@ -648,11 +735,41 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
   )
 }
 
-export function DashboardScreen({ host, layout, navigation, theme, approval }: PluginScreenProps & { approval: Approval }) {
+export function DashboardScreen({ host, layout, navigation, theme, params, approval, workspaceNavigation }: PluginScreenProps & {
+  approval: Approval, workspaceNavigation: WorkspaceNavigation,
+}) {
   const styles = useStyles(theme, layout.compact)
   const [filter, setFilter] = useState<Filter>("all")
   const readDashboard = useRpc(dashboardRpc)
   const { selection, offline: unavailable, status: hostStatus } = useSelection(host.id, approval)
+  const { lookup } = params
+  const version = useSyncExternalStore(workspaceNavigation.subscribe, workspaceNavigation.version)
+  const entry = useMemo(() => ({ lookup, version }), [lookup, version])
+  const [delivery, setDelivery] = useState<{
+    entry: DashboardEntry, serverId: string, context: WorkspaceRequest | "locked",
+  }>()
+  const discardWorkspace = useCallback((request?: WorkspaceRequest) => {
+    setDelivery(current => current?.context !== "locked" && (!request || current?.context === request) ? undefined : current)
+  }, [])
+  useEffect(() => {
+    let active = true
+    // A version change hides the old entry before Paseo delivers the next params.
+    // Consume only once those params arrive, after the mount effects settle.
+    void Promise.resolve().then(() => {
+      if (!active || entry.version !== workspaceNavigation.version()) return
+      const context = workspaceNavigation.consume(lookup, host.id)
+      setDelivery(context ? { entry, serverId: host.id, context } : undefined)
+    })
+    return () => { active = false }
+  }, [workspaceNavigation, host.id, lookup])
+  useEffect(() => {
+    if (delivery && (delivery.entry !== entry || delivery.serverId !== host.id ||
+      selection.data?.mode === "standalone" || unavailable || selection.isError ||
+      (delivery.context !== "locked" && approval.marker(host.id) !== delivery.context.marker))) {
+      setDelivery(undefined)
+    }
+  }, [approval, delivery, entry, host.id, selection.data?.mode, selection.data?.scope, unavailable, selection.isError])
+  const workspaceEntry = delivery?.entry === entry && delivery.serverId === host.id ? delivery.context : undefined
   const policy = {
     enabled: !unavailable, networkMode: "always", retry: false, gcTime: 0,
     refetchInterval: 15000, refetchOnWindowFocus: "always", refetchOnReconnect: "always",
@@ -670,7 +787,8 @@ export function DashboardScreen({ host, layout, navigation, theme, approval }: P
   const connected = selection.data?.mode === "connected" ? selection.data : undefined
   if (connected && hostStatus === "online" && !selection.isError) {
     return <ConnectedDashboard key={host.id + "/" + connected.scope} theme={theme} layout={layout} scope={connected.scope}
-      serverId={host.id} approval={approval} journalSwitch={journalSwitch} />
+      host={host} approval={approval} journalSwitch={journalSwitch} entry={entry} workspaceEntry={workspaceEntry}
+      navigationVersion={workspaceNavigation.version} discardWorkspace={discardWorkspace} />
   }
   if (connected || query.data?.mode === "connected" || selection.isError) {
     return <NativeDashboard theme={theme} layout={layout} scope={scope ?? ""}

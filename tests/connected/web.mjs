@@ -1,7 +1,10 @@
 // Optional Chrome trial. Point PLAYWRIGHT_MODULE at an existing absolute ESM entry.
 import assert from "node:assert/strict"
 import test from "node:test"
-import { backend } from "../../server/backend.ts"
+import { mkdirSync, readFileSync } from "node:fs"
+import { createPaseoApi } from "@getpaseo/client"
+import { createHostClient } from "@getpaseo/client/node"
+import { backend, directory } from "../../server/backend.ts"
 import { audit } from "./approval.mjs"
 import { install } from "./daemon.mjs"
 import { journalFixture } from "./fixture.mjs"
@@ -12,27 +15,42 @@ const project = page => page.getByText(/Project #1 · alice release/)
 const locked = page => page.getByText("Dashboard locked", { exact: true })
 const code = page => page.getByText(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
 
+const context = page => page.getByText(/ · (sample|copied) · Trial (Alpha|Beta|Copy) \(/)
+const close = page => page.getByLabel("Close plugin", { exact: true }).click()
+async function globalView(page) {
+  await project(page).waitFor()
+  assert.equal(await context(page).count(), 0)
+  assert.equal(await page.getByText(/Which edition|Draft ready|alice guide|Check examples/).count(), 0)
+  return page.getByRole("link").filter({ hasText: /Project #/ }).allInnerTexts()
+}
+
 for (const [surface, offset] of [["settings", -1000], ["dashboard", 1000]]) {
   test(`Paseo Web from ${surface} with client clock offset ${offset} ms`, async t => {
     await trial(t, surface, offset)
   })
 }
 
-async function trial(t, surface, offset) {
+async function setup(t, surface, offset) {
   const f = await journalFixture(t, { signed: true })
-  const { pairs, devices, traffic, redacted } = audit(f)
+  const auditTrail = audit(f)
+  const { pairs, devices, traffic } = auditTrail
   const before = f.counts()
   const original = await devices()
-  const { home, listen, env, clients, paseo } = await install(t, true)
+  const daemon = await install(t, true)
+  const { home, listen, env, clients } = daemon
   const browser = await chromium.launch({ channel: "chrome", env, args: ["--disable-sync", "--disable-background-networking"] })
   clients.push(browser)
   const logs = []
+  let writes = 0
   async function profile() {
     // browser.newPage creates a fresh browser context with independent storage.
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, colorScheme: "dark" })
     page.setDefaultTimeout(12000)
     page.on("console", event => logs.push(event.text()))
     page.on("pageerror", error => logs.push(error.message))
+    page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
+      if (/workspace\.metadata\.update\.request|agent\.create\.request|create_agent_request/.test(String(payload))) writes++
+    }))
     await page.goto("http://" + listen)
     await page.getByText(/Paseo Matron \(paseo-matron\)/).waitFor()
     await Promise.all([button(page, "Allow").click(), button(page, "Skip setup").click()])
@@ -47,6 +65,8 @@ async function trial(t, surface, offset) {
   } else {
     await button(a, "Matron").click()
   }
+  const sqlite = () => readFileSync(directory(home) + "/journal.sqlite")
+  const local = sqlite()
   await button(a, "Connect remote Journal").click()
   await a.getByLabel("Journal URL").fill(f.base + "/")
   await a.getByLabel("Matron account name").fill(f.alice.name)
@@ -74,6 +94,12 @@ async function trial(t, surface, offset) {
   assert.equal((await devices()).length, original.length + 1)
   assert.equal((await devices(f.bob)).length, 2)
   assert.deepEqual(f.counts(), before)
+  return { ...auditTrail, ...daemon, a, b, f, logs, original, host, hostCode, before, local, sqlite, writes: () => writes }
+}
+
+async function trial(t, surface, offset) {
+  const fixture = await setup(t, surface, offset)
+  const { a, b, f, logs, original, host, hostCode, before, devices, pairs, redacted, paseo } = fixture
   await project(a).click()
   await a.getByText(/Which edition/).waitFor()
   await f.answer()
@@ -82,10 +108,29 @@ async function trial(t, surface, offset) {
   await button(a, "Refresh").click()
   await a.getByText("No pending questions.").waitFor()
   assert.equal(await a.getByText(/Which edition/).count(), 0)
+  if (surface === "settings") {
+    const { env, paseo } = fixture
+    const path = env.HOME + "/copied"
+    mkdirSync(path)
+    await paseo("workspace", "create", "--path", path, "--isolation", "local", "--title", "Trial Copy", "--json")
+    await close(a)
+    await a.getByText("Trial Copy", { exact: true }).first().click()
+    await a.keyboard.press("Control+k")
+    await a.getByText("Open Matron for this workspace", { exact: true }).click()
+    await a.getByText(/ · copied · Trial Copy /).waitFor()
+    await b.goto(a.url())
+    await locked(b).waitFor()
+  }
   await button(b, "Authorize with Matron").click()
   const viewerCode = await code(b).innerText()
   await f.alice.approve(viewerCode)
   await project(b).waitFor()
+  if (surface === "settings") {
+    const copiedView = await globalView(b)
+    await close(b)
+    await button(b, "Matron").click()
+    assert.deepEqual(await globalView(b), copiedView)
+  }
   const added = (await devices()).filter(id => !original.includes(id))
   assert.equal(added.length, 2)
   assert.deepEqual(pairs, { starts: 2, approvals: 2, claims: 2 })
@@ -129,3 +174,145 @@ async function trial(t, surface, offset) {
   redacted(logs)
   assert.ok(!logs.some(text => text.includes(hostCode) || text.includes(viewerCode) || /alice release|Which edition/.test(text)))
 }
+
+test("workspace command keeps one signed dashboard and forgets context on every exit", async t => {
+  const { a, b, f, logs, original, host, hostCode, before, devices, pairs, reads, redacted, paseo, env,
+    clients, listen, info, file, traffic, local, sqlite, writes } = await setup(t, "dashboard", 0)
+  const client = createHostClient(listen, {
+    clientId: crypto.randomUUID(), clientType: "cli", reconnect: { enabled: false },
+    localCredential: () => file("local-credential"),
+  })
+  clients.push(client)
+  await client.connect()
+  assert.equal(client.getLastServerInfoMessage().serverId, info.serverId)
+  assert.equal((await client.fetchAgents()).entries.length, 0)
+  const api = createPaseoApi(client)
+  const path = env.HOME + "/sample"
+  mkdirSync(path)
+  async function create(title) {
+    const { workspaceId } = JSON.parse(await paseo("workspace", "create", "--path", path,
+      "--isolation", "local", "--title", title, "--json"))
+    return api.workspaces.ref(workspaceId)
+  }
+  const alpha = await create("Trial Alpha")
+  const beta = await create("Trial Beta")
+  const snapshots = await Promise.all([alpha.refresh(), beta.refresh()])
+  assert.notEqual(alpha.id, beta.id)
+  assert.equal(alpha.projectId, beta.projectId)
+  assert.equal(alpha.directory, beta.directory)
+  async function command(page, workspace) {
+    await page.getByText(workspace.current().title, { exact: true }).first().click()
+    await page.waitForURL(url => url.pathname.endsWith("/workspace/" + workspace.id))
+    await page.keyboard.press("Control+k")
+    await page.getByText("Open Matron for this workspace", { exact: true }).click()
+    await page.waitForURL(url => url.searchParams.has("param.lookup"))
+    const url = new URL(page.url())
+    assert.deepEqual([...url.searchParams.keys()], ["param.lookup"])
+    assert.match(url.searchParams.get("param.lookup"), /^[0-9a-f-]{36}$/)
+    return url.href
+  }
+  async function signed(page, workspace) {
+    const url = await command(page, workspace)
+    await project(page).waitFor()
+    await context(page).waitFor()
+    assert.ok((await context(page).innerText()).endsWith(workspace.current().title + " (" + workspace.id.slice(-8) + ")"))
+    assert.equal(await page.getByText(/Which edition|Draft ready|alice guide|Check examples/).count(), 0)
+    return url
+  }
+  const baseline = await globalView(a)
+  assert.equal(baseline.length, 1)
+  await close(a)
+  const copied = await signed(a, alpha)
+  await project(a).click()
+  await a.getByText(/Which edition/).waitFor()
+  await close(a)
+  await a.waitForURL(url => url.pathname.endsWith("/workspace/" + alpha.id))
+  assert.deepEqual(pairs, { starts: 1, approvals: 1, claims: 1 })
+  assert.ok(reads.length >= 3 && reads.every(device => device === host))
+
+  await b.goto(copied)
+  await locked(b).waitFor()
+  assert.equal(await context(b).count(), 0)
+  await close(b)
+  await command(b, beta)
+  await locked(b).waitFor()
+  await b.getByText(/Run Open Matron/).waitFor()
+  await button(b, "Authorize with Matron").click()
+  const viewerCode = await code(b).innerText()
+  await b.clock.setSystemTime(new Date(Date.now() + 61_000))
+  await f.alice.approve(viewerCode)
+  const own = await globalView(b)
+  await close(b)
+  await button(b, "Matron").click()
+  assert.deepEqual(await globalView(b), own)
+  await close(b)
+  await signed(b, beta)
+  await close(b)
+
+  for (const [workspace, mission] of [[beta, "Check examples"], [alpha, "alice guide"]]) {
+    assert.notEqual(await signed(a, workspace), copied)
+    await project(a).click()
+    await a.getByText(new RegExp(" · " + mission + "$")).click()
+    await a.getByText("Back to project", { exact: true }).waitFor()
+    await close(a)
+  }
+  await button(a, "Matron").click()
+  assert.deepEqual(await globalView(a), baseline)
+  await close(a)
+  await signed(a, alpha)
+  await alpha.archive()
+  await context(a).waitFor({ state: "hidden" })
+  assert.equal(await alpha.refresh(), null)
+  await beta.archive()
+  // Fixture-only restore. The plugin cannot use a path to resolve a workspace.
+  assert.equal((await api.workspaces.open(path)).id, alpha.id)
+  assert.ok(await alpha.refresh())
+  assert.deepEqual(await globalView(a), baseline)
+  await close(a)
+  await signed(a, alpha)
+  // Sign out while the real Journal still holds the project response.
+  const held = Promise.withResolvers()
+  function intercept(req, res) {
+    if (req.url !== "/projects/" + f.alice.project.id) return
+    f.http.off("request", intercept)
+    const end = res.end.bind(res)
+    res.end = (...args) => { held.resolve(() => end(...args)); return res }
+  }
+  f.http.prependListener("request", intercept)
+  await project(a).click()
+  const release = await Promise.race([held.promise, a.waitForTimeout(5000).then(() => assert.fail("Missing project read"))])
+  try {
+    await button(a, "Sign out").click()
+    await locked(a).waitFor()
+  } finally { release() }
+  assert.equal(await a.getByText(/Which edition/).count(), 0)
+  assert.equal(await context(a).count(), 0)
+  await close(a)
+  await command(a, alpha)
+  await locked(a).waitFor()
+  assert.equal(await context(a).count(), 0)
+  await button(a, "Switch to local Journal").click()
+  await button(a, "Use local Journal").press("Enter")
+  await a.getByText("Project dashboard", { exact: true }).waitFor()
+  const boundary = traffic.length
+  await close(a)
+  await command(a, alpha)
+  await a.getByText("Project dashboard", { exact: true }).waitFor()
+  assert.equal(await context(a).count(), 0)
+  assert.deepEqual(traffic.slice(boundary), [])
+  assert.ok(local.equals(sqlite()))
+  assert.deepEqual(pairs, { starts: 2, approvals: 2, claims: 2 })
+  assert.deepEqual(f.counts(), before)
+  assert.equal(writes(), 0)
+  assert.equal((await client.fetchAgents()).entries.length, 0)
+  assert.deepEqual((await alpha.refresh()).metadata, snapshots[0].metadata)
+  logs.push(await paseo("plugin", "logs", "paseo-matron", "--json"))
+  for (const page of [a, b]) {
+    logs.push(await page.evaluate(() => JSON.stringify([location.href, history.state, localStorage, sessionStorage])))
+  }
+  redacted(logs)
+  assert.ok(!logs.some(text => text.includes(hostCode) || text.includes(viewerCode) ||
+    /alice release|Which edition|Draft ready|Trial Alpha|Trial Beta/.test(text)))
+  for (const device of await devices()) if (!original.includes(device)) await f.alice.revoke(device)
+  assert.deepEqual(await devices(), original)
+})
