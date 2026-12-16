@@ -46,7 +46,12 @@ async function setup(t, surface, offset, plugin) {
   clients.push(browser)
   const logs = []
   let writes = 0
-  const logout = Promise.withResolvers()
+  const logouts = new Map()
+  function nextLogout(page) {
+    const { promise, resolve } = Promise.withResolvers()
+    logouts.set(page, resolve)
+    return promise
+  }
   async function profile() {
     // browser.newPage creates a fresh browser context with independent storage.
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, colorScheme: "dark" })
@@ -54,13 +59,22 @@ async function setup(t, surface, offset, plugin) {
     page.on("console", event => logs.push(event.text()))
     page.on("pageerror", error => logs.push(error.message))
     page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
-      if (String(payload).includes('"action":"logout"')) logout.resolve()
+      if (String(payload).includes('"action":"logout"')) logouts.get(page)?.()
       if (/workspace\.metadata\.update\.request|agent\.create\.request|create_agent_request/.test(String(payload))) writes++
     }))
     if (plugin) await page.addInitScript(() => {
       // Chrome offline mode alone may leave an existing socket connected.
       const sockets = new Set()
+      let failWorkspace
+      window.failNextLookup = id => { failWorkspace = id }
       window.WebSocket = class extends WebSocket {
+        send(data) {
+          if (failWorkspace && String(data).includes("fetch_workspaces_request") && String(data).includes(failWorkspace)) {
+            failWorkspace = undefined
+            throw Error("Fixture lookup failure")
+          }
+          return super.send(data)
+        }
         constructor(...args) {
           super(...args)
           sockets.add(this)
@@ -112,7 +126,7 @@ async function setup(t, surface, offset, plugin) {
   assert.equal((await devices()).length, original.length + 1)
   assert.equal((await devices(f.bob)).length, 2)
   assert.deepEqual(f.counts(), before)
-  return { ...auditTrail, ...daemon, a, b, f, logs, original, host, hostCode, before, local, sqlite, logout: logout.promise, writes: () => writes }
+  return { ...auditTrail, ...daemon, a, b, f, logs, original, host, hostCode, before, local, sqlite, nextLogout, writes: () => writes }
 }
 
 async function trial(t, surface, offset) {
@@ -232,7 +246,7 @@ async function hold(page, f, path, start) {
 
 test("workspace shortcuts return to distinct missions at one path and stay private to one viewer", async t => {
   const { a, b, f, logs, original, host, hostCode, before, devices, pairs, reads, redacted, paseo, env,
-    clients, listen, info, file, traffic, local, sqlite, logout, writes } = await setup(t, "dashboard", 0)
+    clients, listen, info, file, traffic, local, sqlite, nextLogout, writes } = await setup(t, "dashboard", 0)
   const client = createHostClient(listen, {
     clientId: crypto.randomUUID(), clientType: "cli", reconnect: { enabled: false },
     localCredential: () => file("local-credential"),
@@ -369,6 +383,7 @@ test("workspace shortcuts return to distinct missions at one path and stay priva
     await command(a, alpha)
     await a.getByText("Verifying access to projects…", { exact: true }).waitFor()
     assert.equal(await context(a).count(), 0)
+    const logout = nextLogout(a)
     await button(a, "Sign out").click()
     await locked(a).waitFor()
     await Promise.race([logout, a.waitForTimeout(3000).then(() => assert.fail("Logout waited for the project read"))])
@@ -539,6 +554,22 @@ test("mounted commands recheck worktrees, project suggestions, moves and merges"
   await openMission(a, second, traffic)
   await a.getByText(/^closed ·/).waitFor()
   await invoke("Beta")
+  await button(a, "Choose another").click()
+  await project(a).click()
+  await missionRow(a, alice.mission).click()
+  // Fail the final workspace check after a valid signed mission read.
+  await button(a, rememberMission).click()
+  for (const action of ["Replace", "Open"]) {
+    const mission = action === "Replace" ? alice.mission : second
+    await button(a, action).waitFor()
+    const release = await hold(a, f, "/missions/" + mission.id, () => button(a, action).click())
+    try { await a.evaluate(id => window.failNextLookup(id), beta.workspaceId) }
+    finally { release() }
+    await a.getByText(/Paseo could not verify this workspace/).waitFor()
+    await globalView(a)
+    await invoke("Beta")
+    await a.getByText(/Check examples · closed/).waitFor()
+  }
   await button(a, "Choose another").click()
   await project(a).click()
   await missionRow(a, alice.mission).click()

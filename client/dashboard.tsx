@@ -451,6 +451,7 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
   const workspace = workspaceEntry === "locked" ? undefined : workspaceEntry
   const latest = useRef({ entry, workspace })
   const discarded = useRef(new WeakSet<WorkspaceRequest>())
+  const [failedEntry, setFailedEntry] = useState<DashboardEntry>()
   useLayoutEffect(() => { latest.current = { entry, workspace } }, [entry, workspace])
   const dropWorkspace = useCallback((context: WorkspaceRequest, observedMismatch = true) => {
     discarded.current.add(context)
@@ -473,6 +474,7 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
   const clear = useCallback((message?: string) => {
     close()
     discardWorkspace()
+    setFailedEntry(undefined)
     setBusy(false)
     setResult({ state: "denied", message })
   }, [close, discardWorkspace])
@@ -572,7 +574,10 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
       try {
         snapshot = await paseo.workspaces.ref(workspace.ref).refresh()
       } catch {
-        if (live()) dropWorkspace(workspace, false)
+        if (live()) {
+          setFailedEntry(requested.entry)
+          dropWorkspace(workspace, false)
+        }
         return false
       }
       if (!live()) return false
@@ -786,7 +791,11 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
           } else updatePresentation({ ...presented, notice: undefined })
         }}
         cancel={() => updatePresentation({ ...presented, confirming: false })} />}
-    </> : undefined
+    </> : failedEntry === entry && view?.kind === "projects" ? (
+      <Text accessibilityRole="alert" style={styles.warning}>
+        Paseo could not verify this workspace. Run Open Matron for this workspace again to retry.
+      </Text>
+    ) : undefined
   return <NativeDashboard theme={theme} layout={layout} scope={scope}
     result={result.state === "ready" && !view ? { state: "opening" } : result}
     refreshing={busy} journalSwitch={journalSwitch} workspaceContext={workspaceContext}
