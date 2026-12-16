@@ -3,7 +3,7 @@ import {
   setupIntent,
   type FirstSession, type SetupIntent, type SetupReply, type SetupRequest, type SwitchReply,
 } from "../shared/switch.ts"
-import type { FirstViewerReply, FirstViewerRequest } from "../shared/viewer.ts"
+import type { FirstViewerReply, FirstViewerRequest, ViewerReply, ViewerRequest } from "../shared/viewer.ts"
 import type { Viewer } from "./proof.ts"
 
 type Target = Omit<Extract<SetupIntent, { action: "pair" }>, "action" | "publicKey">
@@ -39,7 +39,7 @@ export function createApproval() {
   let committing: Promise<void> | undefined
   let release: (() => void) | undefined
   let handoff: Handoff | undefined
-  let parked: { serverId: string, scope: string, session: DashboardSession } | undefined
+  let dashboard: { serverId: string, scope: string, session: DashboardSession, marker: object, parked: boolean } | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
   let closed = false
   const cleanups = new Set<() => void>()
@@ -160,26 +160,47 @@ export function createApproval() {
   }
 
   function observe(serverId: string, connectedScope?: string) {
-    if (parked && (parked.serverId !== serverId || parked.scope !== connectedScope)) parked = undefined
+    if (dashboard && (dashboard.serverId !== serverId || dashboard.scope !== connectedScope)) invalidate(dashboard.session)
     if (handoff && (handoff.first.serverId !== serverId || handoff.first.scope !== connectedScope ||
       handoff.first.expiresAt <= Date.now())) drop()
   }
 
+  function invalidate(session: DashboardSession) {
+    session.source = undefined
+    if (dashboard?.session === session) dashboard = undefined
+  }
+
+  function activate(serverId: string, scope: string, session: DashboardSession) {
+    if (closed || !session.source || session.expiresAt !== undefined) return
+    if (dashboard?.session === session) {
+      if (dashboard.serverId !== serverId || dashboard.scope !== scope) return
+      dashboard.parked = false
+    } else {
+      if (dashboard) invalidate(dashboard.session)
+      dashboard = { serverId, scope, session, marker: Object.freeze({}), parked: false }
+    }
+    return dashboard
+  }
+
   return {
-    begin, observe,
+    begin, observe, invalidate,
     waitForCommit: () => committing,
-    park(serverId: string, scope: string, session: DashboardSession) {
-      if (!closed && session.source && !session.expiresAt) parked = { serverId, scope, session }
+    marker(serverId: string) {
+      if (dashboard?.serverId === serverId && dashboard.session.source) return dashboard.marker
     },
-    invalidate(session: DashboardSession) {
-      session.source = undefined
-      if (parked?.session === session) parked = undefined
+    activate(serverId: string, scope: string, session: DashboardSession) {
+      return !!activate(serverId, scope, session)
+    },
+    park(serverId: string, scope: string, session: DashboardSession) {
+      if (dashboard && dashboard.session !== session) return
+      const current = activate(serverId, scope, session)
+      if (current) current.parked = true
     },
     resume(serverId: string, scope: string) {
       observe(serverId, scope)
-      const session = parked?.session
-      parked = undefined
-      return session
+      if (!dashboard?.parked) return
+      dashboard.parked = false
+      return dashboard.session
     },
     take(serverId: string, scope: string) {
       observe(serverId, scope)
@@ -200,12 +221,26 @@ export function createApproval() {
     },
     close() {
       closed = true
-      parked = undefined
+      if (dashboard) invalidate(dashboard.session)
       pending?.cancel()
       drop()
       for (const cleanup of cleanups) cleanup()
       cleanups.clear()
     },
+  }
+}
+
+export async function logout(current: DashboardSession, scope: string,
+  request: (input: ViewerRequest) => Promise<ViewerReply>) {
+  const { reading, id: session } = current
+  const seq = ++current.seq
+  const signature = await current.viewer.sign(scope, session, seq, "logout")
+  const input = { action: "logout", scope, session, seq, signature } as const
+  const reply = await request(input)
+  // Logout can overtake a read before the daemon accepts its counter.
+  if (reading && reply.state === "denied") {
+    await reading
+    await request(input)
   }
 }
 

@@ -1,6 +1,6 @@
 # Paseo Matron
 
-Track projects and missions across workspaces. Open Matron in the sidebar to see checks, evidence, questions and the next step for each mission.
+Track projects and missions across workspaces. Open Command Center in a workspace and choose **Open Matron for this workspace**, or select **Matron** in the sidebar. On a connected dashboard, choose a project and then a mission each time. If you had to unlock the dashboard, run the command again to see the workspace label.
 
 Local mode keeps a SQLite Journal on the host. An operator selects a coordinator. That agent can record manual assignments, review results and blockers. A replacement can read the same records.
 
