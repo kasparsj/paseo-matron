@@ -14,7 +14,7 @@ If the plugin is installed, open a workspace on its Paseo host. In **Command Cen
 Use a private test daemon with plugins enabled and relay disabled. The [Web trial](docs/phase-5.3.1-verification.md) used Paseo 0.19.2 and Node 22.22.0 on Ubuntu. Set `TRIAL_HOME` to the absolute home of that running daemon. Check the home and listening address in the status output before installing.
 
 ```bash
-git clone --branch phase-5.3.1-command https://github.com/kasparsj/paseo-matron.git
+git clone https://github.com/kasparsj/paseo-matron.git
 cd paseo-matron
 paseo daemon status --home "${TRIAL_HOME:?Set TRIAL_HOME to the test daemon home}" --json
 ```
