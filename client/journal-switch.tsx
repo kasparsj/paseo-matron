@@ -1,6 +1,6 @@
-import { type PluginSurfaceProps, useHosts, useRpc } from "@getpaseo/plugin/client"
+import { openExternalUrl, type PluginSurfaceProps, useHosts, useRpc } from "@getpaseo/plugin/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native"
 import { dashboardRpc } from "../shared/dashboard.ts"
 import { setupRpc, switchRpc, type SwitchReply, type SwitchRequest } from "../shared/switch.ts"
@@ -11,28 +11,36 @@ type Mode = "standalone" | "connected"
 type Step = Extract<SwitchReply, { state: "pairing" | "review" | "local" }>
 
 const cleanup = " Revoke any unused agent in Matron. Revoking the active host device blocks everyone."
+const operatorGuide = "https://github.com/Matronhq/matron-journal/blob/e407d2d0f0d8b77823520d0ef4d4fa6c7e6200e3/README.md"
 
 export function useSelection(serverId: string, approval: Approval) {
   const read = useRpc(dashboardRpc)
+  const client = useQueryClient()
   const status = useHosts().find(candidate => candidate.serverId === serverId)?.status
-  const offline = status !== undefined && status !== "online"
+  const offline = status !== "online"
   const selection = useQuery({
-    queryKey: ["journal-scope", serverId],
+    queryKey: offline ? ["journal-scope", serverId, "offline"] : ["journal-scope", serverId],
     queryFn: async () => {
       await approval.waitForCommit()
       const { mode, scope } = await read({ scopeOnly: true })
       return { mode, scope }
     },
     enabled: !offline, networkMode: "always", retry: false, gcTime: 0,
+    placeholderData: (previous, query) => query?.queryKey[1] === serverId ? previous : undefined,
     refetchInterval: 15000, refetchOnWindowFocus: "always", refetchOnReconnect: "always",
   })
-  const { mode, scope } = selection.data ?? {}
   useEffect(() => {
-    if (offline || selection.isError || mode) {
-      approval.observe(serverId, !offline && !selection.isError && mode === "connected" ? scope : undefined)
+    // Reconnect must read the selection again before mounting the switch.
+    if (offline) client.removeQueries({ queryKey: ["journal-scope", serverId], exact: true })
+  }, [client, offline, serverId])
+  const { mode, scope } = selection.data ?? {}
+  const unavailable = offline || selection.isPlaceholderData
+  useEffect(() => {
+    if (unavailable || selection.isError || mode) {
+      approval.observe(serverId, !unavailable && !selection.isError && mode === "connected" ? scope : undefined)
     }
-  }, [approval, serverId, offline, selection.isError, mode, scope])
-  return { selection, offline, status }
+  }, [approval, serverId, unavailable, selection.isError, mode, scope])
+  return { selection, offline: unavailable, status: selection.isPlaceholderData && !offline ? "connecting" as const : status }
 }
 
 export function JournalSwitch({ host, theme, mode, scope, approval, openDashboard }: Pick<PluginSurfaceProps, "host" | "theme"> & {
@@ -44,7 +52,7 @@ export function JournalSwitch({ host, theme, mode, scope, approval, openDashboar
   const request = useRpc(switchRpc)
   const signed = useRpc(setupRpc)
   const client = useQueryClient()
-  const [form, setForm] = useState(false)
+  const [entry, setEntry] = useState<"guidance" | "connect">()
   const [endpoint, setEndpoint] = useState("")
   const [account, setAccount] = useState("")
   const [step, setStep] = useState<Step>()
@@ -68,7 +76,7 @@ export function JournalSwitch({ host, theme, mode, scope, approval, openDashboar
     disabled: { opacity: 0.6 },
   })
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     function stop() {
       generation.current++
       setup.current?.cancel()
@@ -85,7 +93,9 @@ export function JournalSwitch({ host, theme, mode, scope, approval, openDashboar
     inFlight.current = false
     setBusy(false)
     setStep(undefined)
-    setForm(false)
+    setEntry(undefined)
+    setEndpoint("")
+    setAccount("")
     setMessage(notice)
   }
 
@@ -108,7 +118,12 @@ export function JournalSwitch({ host, theme, mode, scope, approval, openDashboar
   }, [approval, step, busy])
 
   async function submit(input: SwitchRequest) {
-    if (inFlight.current) return
+    // The cache can change before React unmounts the switch for the old scope.
+    const selected = () => {
+      const state = client.getQueryState<{ mode: Mode, scope: string }>(queryKey)
+      return state?.status === "success" && state.data?.mode === mode && state.data.scope === scope
+    }
+    if (inFlight.current || !selected()) return
     const attempt = generation.current
     const current = () => generation.current === attempt
     inFlight.current = true
@@ -120,13 +135,13 @@ export function JournalSwitch({ host, theme, mode, scope, approval, openDashboar
         try {
           viewer = await createViewer()
         } catch {
-          if (current()) {
+          if (current() && selected()) {
             setHostOnly(true)
             setMessage("Secure signing is unavailable. You can still connect the host separately.")
           }
           return
         }
-        if (!current()) return
+        if (!current() || !selected()) return
         setup.current = approval.begin({
           serverId: host.id, localScope: scope, endpoint: input.endpoint, account: input.account,
         }, viewer, signed)
@@ -139,7 +154,7 @@ export function JournalSwitch({ host, theme, mode, scope, approval, openDashboar
       } else {
         reply = await request(input)
       }
-      if (!current()) {
+      if (!current() || !selected()) {
         if (reply.state === "changed") void client.invalidateQueries({ queryKey, exact: true })
         return
       }
@@ -160,7 +175,7 @@ export function JournalSwitch({ host, theme, mode, scope, approval, openDashboar
         void client.invalidateQueries({ queryKey, exact: true })
       }
     } catch {
-      if (current()) reset("Could not verify the switch. Check the Journal address and current selection." + cleanup)
+      if (current() && selected()) reset("Could not verify the switch. Check the Journal address and current selection." + cleanup)
       void client.invalidateQueries({ queryKey, exact: true })
     } finally {
       if (current()) {
@@ -182,7 +197,7 @@ export function JournalSwitch({ host, theme, mode, scope, approval, openDashboar
     if (step && !setup.current && step.expiresAt > Date.now()) {
       void request({ action: "cancel", scope, ticket: step.ticket }).catch(() => {})
     }
-    reset(step && step.state !== "local" ? "Setup canceled." + cleanup : "")
+    reset(mode === "standalone" && (step || busy) ? "Setup canceled." + cleanup : "")
     if (busy) void client.invalidateQueries({ queryKey, exact: true })
   }
 
@@ -194,12 +209,61 @@ export function JournalSwitch({ host, theme, mode, scope, approval, openDashboar
   return <View style={styles.card}>
     <Text style={styles.title}>Journal on {host.label}</Text>
     <Text style={styles.description}>{mode === "connected" ? "Remote Matron Journal" : "Local SQLite"}</Text>
-    {!step && !form && <View style={styles.actions}>
-      {mode === "standalone"
-        ? button("Connect remote Journal", () => { setMessage(""); setForm(true) })
-        : button("Switch to local Journal", () => { void submit({ action: "local", scope }) })}
+    {mode === "standalone" && !step && <Text style={styles.description}>
+      Switching changes the Journal for everyone on this Paseo host. Local records are preserved.
+    </Text>}
+    {!step && !entry && <View style={styles.actions}>
+      {mode === "standalone" ? <>
+        {button("Connect existing Journal", () => { setMessage(""); setEntry("connect") })}
+        {button("Set up one Journal", () => { setMessage(""); setEntry("guidance") })}
+      </> : button("Switch to local Journal", () => { void submit({ action: "local", scope }) })}
     </View>}
-    {!step && form && <>
+    {!step && entry === "guidance" && <>
+      <Text style={styles.title}>Set up a shared Journal outside Paseo</Text>
+      <Text style={styles.description}>
+        Ask the service owner whether a Journal already exists. If it does, cancel and use Connect existing Journal.
+        Confirm its owner, supported version, backup and intended account.
+      </Text>
+      <Text style={styles.description}>
+        For a new Journal, choose one operator and one machine. Run it under a dedicated OS account with private
+        persistent storage, supervised restart and a single writer. Keep its lifecycle independent of Paseo.
+      </Text>
+      <Text style={styles.description}>
+        Keep the Journal port on loopback behind a trusted HTTPS proxy that supports WebSockets and replaces forwarded
+        IP headers. Restrict access and verify the hostname, certificate and reachability from each host and native client.
+      </Text>
+      <Text style={styles.description}>
+        Record the service owner and canonical HTTPS address. Arrange native account login, second factor, recovery codes
+        and an approval key. Keep admin rights separate. Pin and record the builds in use. Before upgrading, verify pairing,
+        identity, reads, revocation and events on an isolated copy.
+      </Text>
+      <Text style={styles.description}>
+        Pause writes to take a consistent snapshot of the database, media and configuration. Store encrypted backups off
+        the service host with restricted access. Protect the token encryption key separately and rehearse restore offline.
+        Before switching to a restored instance, take the old instance out of service. Reconcile later writes, revocations,
+        device registrations, pending sends and event positions before reopening access. For rollback, restore the matching
+        prior version and data together. Never downgrade in place.
+      </Text>
+      <Text style={styles.description}>
+        Once the operator has the HTTPS address, continue on a trusted private Paseo host where you have daemon management access.
+        Check that both hosts use the same origin and account ID, with a different agent device on each host.
+      </Text>
+      <View style={styles.actions}>
+        {button("Open upstream Journal instructions", () => {
+          const attempt = generation.current
+          void openExternalUrl(operatorGuide).catch(() => {
+            if (generation.current === attempt) setMessage("Could not open the upstream Journal instructions.")
+          })
+        })}
+        {button("I confirmed there is no existing Journal", () => {
+          generation.current++
+          setMessage("")
+          setEntry("connect")
+        })}
+        {button("Cancel", cancel)}
+      </View>
+    </>}
+    {!step && entry === "connect" && <>
       <Text style={styles.description}>Enter the HTTPS address of your Matron Journal and your Matron account name.</Text>
       {hostOnly && <Text style={styles.description}>
         This client cannot sign dashboard requests. You can connect the host, but remote records will stay locked here.

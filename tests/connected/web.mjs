@@ -2,11 +2,14 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { execFileSync } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { createPaseoApi } from "@getpaseo/client"
 import { createHostClient } from "@getpaseo/client/node"
 import { backend, directory } from "../../server/backend.ts"
+import { openDatabase } from "../../server/database.ts"
+import { Journal } from "../../server/journal.ts"
+import { address, intake } from "../fixture.mjs"
 import { audit } from "./approval.mjs"
 import { install } from "./daemon.mjs"
 import { journalFixture } from "./fixture.mjs"
@@ -16,6 +19,17 @@ const button = (page, name) => page.getByRole("button", { name, exact: true })
 const project = page => page.getByText(/Project #1 · alice release/)
 const locked = page => page.getByText("Dashboard locked", { exact: true })
 const code = page => page.getByText(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+const existing = "Connect existing Journal"
+const firstSetup = "Set up one Journal"
+const confirmAbsent = "I confirmed there is no existing Journal"
+const journalUrl = page => page.getByLabel("Journal URL")
+
+async function noSetup(page) {
+  for (const action of [existing, firstSetup, confirmAbsent, "Get host pairing code", "Use remote Journal"])
+    assert.equal(await button(page, action).count(), 0, "Unexpected setup action " + action)
+  assert.equal(await journalUrl(page).count(), 0)
+  assert.equal(await code(page).count(), 0)
+}
 
 const context = page => page.getByText(/ · (sample|copied) · Trial (Alpha|Beta|Copy) \(/)
 const close = page => page.getByLabel("Close plugin", { exact: true }).click()
@@ -34,7 +48,7 @@ for (const [surface, offset] of [["settings", -1000], ["dashboard", 1000]]) {
   })
 }
 
-async function setup(t, surface, offset, plugin) {
+async function setup(t, surface, offset, plugin, checkEntry = false) {
   const f = await journalFixture(t, { signed: true })
   const auditTrail = audit(f)
   const { pairs, devices, traffic } = auditTrail
@@ -42,11 +56,23 @@ async function setup(t, surface, offset, plugin) {
   const original = await devices()
   const daemon = await install(t, true, plugin)
   const { home, listen, env, clients } = daemon
+  if (checkEntry && surface === "dashboard") {
+    // Seed only the disposable local database, before measuring any reader actions.
+    const journal = new Journal(openDatabase(home))
+    try {
+      journal.create(journal.bind(address("fixture-coordinator"), 0), { ...intake, title: "Existing Local Release" })
+    } finally { journal.db.close() }
+  }
+  const localProject = page => page.getByText("Existing Local Release", { exact: true })
+  const localContent = page => surface === "dashboard" ? localProject(page) :
+    page.getByText("No projects recorded yet.", { exact: true })
+  const beforeLocal = traffic.length
   const browser = await chromium.launch({ channel: "chrome", env, args: ["--disable-sync", "--disable-background-networking"] })
   clients.push(browser)
   const logs = []
   let writes = 0
   const logouts = new Map()
+  const setupDenials = new Map()
   function nextLogout(page) {
     const { promise, resolve } = Promise.withResolvers()
     logouts.set(page, resolve)
@@ -58,10 +84,17 @@ async function setup(t, surface, offset, plugin) {
     page.setDefaultTimeout(12000)
     page.on("console", event => logs.push(event.text()))
     page.on("pageerror", error => logs.push(error.message))
-    page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
-      if (String(payload).includes('"action":"logout"')) logouts.get(page)?.()
-      if (/workspace\.metadata\.update\.request|agent\.create\.request|create_agent_request/.test(String(payload))) writes++
-    }))
+    page.on("websocket", socket => {
+      socket.on("framesent", ({ payload }) => {
+        if (String(payload).includes('"action":"logout"')) logouts.get(page)?.()
+        if (/workspace\.metadata\.update\.request|agent\.create\.request|create_agent_request/.test(String(payload))) writes++
+      })
+      socket.on("framereceived", ({ payload }) => {
+        const frame = String(payload)
+        if (frame.includes('"plugin.rpc.invoke.response"') && frame.includes('"reason":"denied"'))
+          setupDenials.get(page)?.()
+      })
+    })
     if (plugin) await page.addInitScript(() => {
       // Chrome offline mode alone may leave an existing socket connected.
       const sockets = new Set()
@@ -99,8 +132,54 @@ async function setup(t, surface, offset, plugin) {
   }
   const sqlite = () => readFileSync(directory(home) + "/journal.sqlite")
   const local = sqlite()
-  await button(a, "Connect remote Journal").click()
-  await a.getByLabel("Journal URL").fill(f.base + "/")
+  let mount
+  if (checkEntry) {
+    await button(a, existing).waitFor()
+    await button(a, firstSetup).waitFor()
+    await a.getByText(/everyone on this Paseo host/i).first().waitFor()
+    await button(a, firstSetup).click()
+    assert.equal(await journalUrl(a).count(), 0)
+    assert.equal(await button(a, "Get host pairing code").count(), 0)
+    await a.getByText(/Ask the service owner whether a Journal already exists/).waitFor()
+    await button(a, "Cancel").click()
+    await button(a, firstSetup).waitFor()
+    assert.equal(await button(a, confirmAbsent).count(), 0)
+    await button(a, existing).click()
+    await journalUrl(a).fill(f.base)
+    await button(a, "Cancel").click()
+    await button(a, existing).waitFor()
+
+    await button(b, "Matron").click()
+    await localContent(b).first().waitFor()
+    mount = await b.getByText(/^Mount /).innerText()
+    await button(b, firstSetup).click()
+    await button(b, confirmAbsent).waitFor()
+    await b.context().setOffline(true)
+    await b.evaluate(() => window.disconnectFixture())
+    await b.getByText("Reconnect to the selected host to refresh.", { exact: true }).waitFor()
+    await noSetup(b)
+    await b.context().setOffline(false)
+    await button(b, existing).waitFor()
+    assert.equal(await button(b, confirmAbsent).count(), 0)
+
+    // Leave an earlier setup form open in the second client as the first client pairs.
+    await button(b, firstSetup).click()
+    await button(b, confirmAbsent).click()
+    await journalUrl(b).fill(f.base)
+    await b.getByLabel("Matron account name").fill(f.alice.name)
+    await localContent(b).first().waitFor()
+    assert.deepEqual(traffic.slice(beforeLocal), [])
+    assert.deepEqual(pairs, { starts: 0, approvals: 0, claims: 0 })
+    assert.ok(local.equals(sqlite()))
+  }
+  if (checkEntry && surface === "settings") {
+    await button(a, firstSetup).click()
+    await button(a, confirmAbsent).click()
+    assert.equal(await journalUrl(a).inputValue(), "")
+  } else {
+    await button(a, existing).click()
+  }
+  await journalUrl(a).fill(f.base + "/")
   await a.getByLabel("Matron account name").fill(f.alice.name)
   assert.equal(pairs.starts, 0)
   await button(a, "Get host pairing code").click()
@@ -115,23 +194,42 @@ async function setup(t, surface, offset, plugin) {
   await a.getByText("alice · Account #" + f.alice.id + " · Device #" + host, { exact: true }).waitFor()
   assert.equal(backend(home).mode, "standalone")
   assert.equal(traffic.includes("GET /projects"), false)
-  await button(a, "Use remote Journal").click()
-  await project(a).waitFor()
-  assert.equal(backend(home).deviceId, host)
-  await button(b, "Matron").click()
-  await locked(b).waitFor()
+  const delayedPair = checkEntry && surface === "dashboard"
+  const denied = delayedPair && new Promise(resolve => setupDenials.set(b, resolve))
+  const release = delayedPair ? await hold(b, f, "/pair/start", () => button(b, "Get host pairing code").click()) : undefined
+  try {
+    await button(a, "Use remote Journal").click()
+    await project(a).waitFor()
+    assert.equal(backend(home).deviceId, host)
+    if (checkEntry) await b.clock.fastForward(15000)
+    else await button(b, "Matron").click()
+    await locked(b).waitFor()
+  } finally { release?.() }
+  if (denied) {
+    await Promise.race([denied, b.waitForTimeout(5000).then(() => assert.fail("Missing late setup reply"))])
+    setupDenials.delete(b)
+    assert.equal(backend(home).deviceId, host)
+  }
+  if (checkEntry) {
+    assert.equal(await b.getByText(/^Mount /).innerText(), mount)
+    await noSetup(b)
+    assert.ok(local.equals(sqlite()))
+  }
   assert.equal(await project(b).count(), 0)
   assert.equal(traffic.filter(req => req === "GET /projects").length, 1)
-  assert.deepEqual(pairs, { starts: 1, approvals: 1, claims: 1 })
+  const hostStarts = delayedPair ? 2 : 1
+  assert.deepEqual(pairs, { starts: hostStarts, approvals: 1, claims: 1 })
   assert.equal((await devices()).length, original.length + 1)
   assert.equal((await devices(f.bob)).length, 2)
   assert.deepEqual(f.counts(), before)
-  return { ...auditTrail, ...daemon, a, b, f, logs, original, host, hostCode, before, local, sqlite, nextLogout, writes: () => writes }
+  return { ...auditTrail, ...daemon, a, b, f, logs, original, host, hostCode, hostStarts, before,
+    local, sqlite, localContent, nextLogout, writes: () => writes }
 }
 
 async function trial(t, surface, offset) {
-  const fixture = await setup(t, surface, offset)
-  const { a, b, f, logs, original, host, hostCode, before, devices, pairs, redacted, paseo } = fixture
+  const fixture = await setup(t, surface, offset, mountedPlugin(t), true)
+  const { a, b, f, home, logs, original, host, hostCode, hostStarts, before, devices, pairs, redacted, paseo,
+    local, localContent, sqlite, traffic, writes } = fixture
   await project(a).click()
   await a.getByText(/Which edition/).waitFor()
   await f.answer()
@@ -167,7 +265,7 @@ async function trial(t, surface, offset) {
   }
   const added = (await devices()).filter(id => !original.includes(id))
   assert.equal(added.length, 2)
-  assert.deepEqual(pairs, { starts: 2, approvals: 2, claims: 2 })
+  assert.deepEqual(pairs, { starts: hostStarts + 1, approvals: 2, claims: 2 })
   await b.setViewportSize({ width: 390, height: 844 })
   await project(b).waitFor()
   for (const page of [a, b]) {
@@ -190,17 +288,37 @@ async function trial(t, surface, offset) {
     await a.getByText("No pending questions.").waitFor()
     // Move wall time without expiring unrelated Paseo transport timers mid-request.
     await a.clock.setSystemTime(new Date(Date.now() + 901_000))
-    await a.getByLabel("Close plugin", { exact: true }).click()
+    await close(a)
     await button(a, "Matron").click()
     await project(a).waitFor()
     await button(a, "Sign out").click()
     await locked(a).waitFor()
-    await a.getByLabel("Close plugin", { exact: true }).click()
+    await close(a)
     await button(a, "Matron").click()
     await locked(a).waitFor()
+    // Return to the test's normal offset before requesting a fresh switch ticket.
+    await a.clock.setSystemTime(new Date(Date.now() + offset))
   }
-  for (const page of [a, b]) assert.equal(await project(page).count(), 0)
-  assert.deepEqual(pairs, { starts: 2, approvals: 2, claims: 2 })
+  for (const page of [a, b]) {
+    assert.equal(await project(page).count(), 0)
+    await noSetup(page)
+  }
+  const selected = backend(home)
+  assert.equal(selected.mode, "connected")
+  assert.equal(selected.endpoint, f.base)
+  assert.equal(selected.deviceId, host)
+  await button(a, "Switch to local Journal").click()
+  await button(a, "Use local Journal").click()
+  await localContent(a).first().waitFor()
+  const localBoundary = traffic.length
+  await button(a, "Refresh").click()
+  await button(a, "Refresh").waitFor()
+  await localContent(a).first().waitFor()
+  assert.deepEqual(traffic.slice(localBoundary), [])
+  assert.equal(backend(home).mode, "standalone")
+  assert.ok(local.equals(sqlite()))
+  assert.equal(writes(), 0)
+  assert.deepEqual(pairs, { starts: hostStarts + 1, approvals: 2, claims: 2 })
   for (const device of await devices()) if (!original.includes(device)) await f.alice.revoke(device)
   assert.deepEqual(await devices(), original)
   assert.deepEqual(f.counts(), answered)
@@ -422,7 +540,7 @@ test("workspace shortcuts return to distinct missions at one path and stay priva
   assert.deepEqual(await devices(), original)
 })
 
-// Install a temporary entry point for the parameter-update trial only.
+// Register a temporary entry point that shows when the screen remounts.
 function mountedPlugin(t) {
   const root = mkdtempSync(tmpdir() + "/mounted-")
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -437,6 +555,51 @@ function mountedPlugin(t) {
   `)
   return root
 }
+
+test("mounted dashboard keeps connected selection when access or settings cannot be verified", async t => {
+  const { a, f, home, host, pairs, before, local, sqlite, writes } = await setup(t, "dashboard", 0, mountedPlugin(t))
+  const path = directory(home) + "/backend/current.json"
+  const selected = readFileSync(path)
+  const mount = await a.getByText(/^Mount /).innerText()
+  // Fail the next projects response without touching the stored origin or credential.
+  const intercept = (req, res) => {
+    if (req.url !== "/projects") return
+    f.http.off("request", intercept)
+    const end = res.end.bind(res)
+    res.end = () => {
+      res.statusCode = 503
+      return end('{"error":"fixture unavailable"}')
+    }
+  }
+  f.http.prependListener("request", intercept)
+  try {
+    await button(a, "Refresh").click()
+    await locked(a).waitFor()
+  } finally { f.http.off("request", intercept) }
+  await a.getByText("Matron could not verify access. Authorize again to continue.", { exact: true }).waitFor()
+  await button(a, "Authorize with Matron").waitFor()
+  assert.equal(await project(a).count(), 0)
+  await noSetup(a)
+
+  // Temporarily hide only the disposable config file to test unreadable selection.
+  renameSync(path, path + ".fixture")
+  try {
+    await a.clock.fastForward(15000)
+    await a.getByText("Journal unavailable", { exact: true }).waitFor()
+    await noSetup(a)
+    assert.equal(await button(a, "Switch to local Journal").count(), 0)
+    assert.equal(await button(a, "Authorize with Matron").count(), 0)
+  } finally { renameSync(path + ".fixture", path) }
+  await button(a, "Refresh").click()
+  await locked(a).waitFor()
+  assert.equal(await a.getByText(/^Mount /).innerText(), mount)
+  assert.ok(selected.equals(readFileSync(path)), "Connected selection changed")
+  assert.deepEqual(pairs, { starts: 1, approvals: 1, claims: 1 })
+  assert.deepEqual(f.counts(), before)
+  assert.equal(writes(), 0)
+  assert.ok(local.equals(sqlite()))
+  await f.alice.revoke(host)
+})
 
 test("mounted commands recheck worktrees, project suggestions, moves and merges", async t => {
   const { a, b, env, f, paseo, pairs, traffic, writes, original, devices } = await setup(t, "dashboard", 0, mountedPlugin(t))
