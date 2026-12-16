@@ -152,9 +152,11 @@ The [product review](phase-5-product-review.md) and [implementation plan](connec
 - [x] Define the [signed setup and first-session contract](phase-5.2-contract.md) and verify the offline signing tests.
 - [x] Verify [single approval and isolation](phase-5.2-verification.md) for the first in-memory session in disposable Paseo Web and SDK trials.
 - [x] Review Phase 5.2 and check clock differences during setup, first access and separate approval.
-- [ ] [Verify native Mac dashboard access](phase-5.2-workflow.md#next-handoff) with human approval.
+- [x] The user confirmed [fresh MacBook setup and dashboard access](phase-5.3.2-verification.md#macbook-acceptance-remains-open) with one approval. This covers the initial read only. See the [original handoff](phase-5.2-workflow.md#next-handoff).
 - [ ] Defer persistent authorization until isolated signing and independent revocation are proven on each supported client.
-- [ ] Repeat the native question, interruption and recovery scenario with human approval in the installed dashboard and native app. Verify device cleanup. Review publication separately.
+- [x] Verify the [read-only workspace command and private session shortcuts](usage.md#remember-a-destination-for-this-session) on Ubuntu Web. [Phase 5.3.3](phase-5.3.3-verification.md) confirmed one Open per worktree, isolation, archive and restore, scripted changes and zero observed plugin tracker writes.
+- [ ] Complete [cross-device acceptance](phase-5.3.3-verification.md#acceptance-results) against the same disposable plugin host and Journal account. Native Mac testing is deferred. Overall result remains **PARTIAL**.
+- [ ] Repeat the [native question, interruption and recovery scenario](phase-5.3.3-verification.md#native-follow-up) with human approval in the installed dashboard and native app. Verify device cleanup. Review publication separately.
 - [ ] Contribute one attributed milestone to an existing mission. Verify retries, interruption and ownership changes cannot duplicate it.
 - [ ] Close Paseo and continue in Matron. Reconnect and verify the same records. Reassess deeper automation only after that trial.
 
