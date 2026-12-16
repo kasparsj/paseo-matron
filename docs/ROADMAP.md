@@ -1,0 +1,134 @@
+# paseo-matron roadmap
+
+Phase 1 trial and later plans · 16 December 2026
+
+**Goal** — Give the user one place in Paseo to delegate work across repositories and machines. The coordinator should know what is running, what needs a decision, and what can start next, even after a conversation is replaced.
+
+**Recommendation** — Ship one Paseo plugin with two internal modules, Journal and Bridge. Build Journal first. Use a separate Coordinator skill to try the workflow before automating it. Keep one authoritative record of work across hosts.
+
+Phase 1 passed on a disposable Ubuntu daemon with scripted agents and fixture approvals and PR facts. See the [Ubuntu trial results](phase-1-results.md). The public Phase 1 build already uses [ten upstream Bridge files](upstream-bridge.md).
+
+## Where the investigation stands
+
+Start with the [manual trial plan](manual-trial.md). Use one Paseo-owned Journal on Ubuntu for the trial. The [dispatch results](dispatch-results.md) support keeping real dispatch manual on both routes. Long-term Ubuntu availability remains untested.
+
+- [Feature coverage](feature-coverage.md) compares the trial and later targets with all 12 Matron Coordinator procedures and identifies omissions.
+- [Reuse decision](reuse-decision.md) compares both tested designs. Include selected Bridge modules unchanged and keep the first release independent of a Matron client.
+- [Code reuse](code-reuse.md) lists unchanged Bridge exports tested with sample data and the limits of backend reuse.
+- [Journal fit](journal-fit.md) explains why existing mission creation needs a writable Matron conversation and which rules to retain.
+- [Bridge findings](bridge-findings.md) traces the reservation and approval flow and records the 53 focused Matron test results.
+- [Paseo runtime](paseo-runtime.md) compares connected tools with the installed SDK and includes a repeatable receipt test.
+
+## What the user should experience
+
+> Update the library, document the new API, and migrate the app on the MacBook after the library PR merges. Have someone else review the changes. Ask me before merging.
+
+1. The user asks in the Coordinator conversation or forwards the request from another agent. The sender includes the goal, constraints, relevant links and decisions. The coordinator records where to report back.
+2. The coordinator creates one project with library, documentation and migration missions. The library and documentation can start immediately. Migration waits for the specified merge.
+3. Workers run in appropriate workspaces. The coordinator can take more requests while they work. Each worker reports changes, checks, remaining risks and links.
+4. An independent reviewer inspects the changes in the relevant worktree. The coordinator routes findings back to the original worker and tracks unresolved decisions.
+5. The user approves a specific merge. The coordinator checks the actual merge before starting migration. A closed, unmerged PR leaves migration blocked.
+6. The user gets a short briefing with links to the missions, conversations, PRs and verification evidence. A replacement coordinator can reconstruct the same status from Journal.
+
+## Research findings
+
+Paseo already supports the core delegation loop. Matron adds durable ownership, approval records and rules for continuing work. The main gap is keeping those rules reliable across conversations, worktrees, hosts and restarts.
+
+| Capability | Matron today | Paseo today and proposed use |
+| --- | --- | --- |
+| Entry point | Dedicated Coordinator with editing tools restricted | Designate a long-lived Paseo agent. A skill describes its role. Verify available permission controls separately. |
+| Delegation from another chat | Route work through the Coordinator and tracker | Address the existing coordinator with `send_agent_prompt`. The installed `paseo-handoff` skill starts a fresh agent. |
+| Parallel work | Missions assigned to new or existing sessions | Create workers with `create_agent`, reuse agents with `send_agent_prompt`, and isolate edits in worktrees. Select profiles by their notes. |
+| Machines | Box discovery, capacity, privacy and wake handling | Discover registered hosts with `list_hosts`. Keep server, workspace and agent IDs together. Test offline behavior before assuming wake or capacity support. |
+| Progress | Cross-project missions, milestones, tasks and questions | Paseo Progress supports tickets, `waitsFor`, stages, questions, estimates and deliverables within a worktree. Keep project-wide dependencies in Journal. |
+| Results | Journal events, linked conversations and worker outcomes | Agent-scoped callbacks can report completion, errors and permission requests. A finished turn alone does not establish mission success. |
+| Continuation | Journal records prerequisites, launch attempts and pending updates | PR subscriptions and callbacks supply signals. Journal must remember what they unblock and prevent duplicate launches. |
+| Decisions | Tracker cards and distinct launch and merge approvals | Use Paseo runtime permissions and Progress questions where appropriate. Record the scope and outcome of each project decision separately. |
+| Supervision | Scheduled routines, reminders, sweeps and briefings | Heartbeats prompt the same agent. Schedules launch fresh agents. Use callbacks first and occasional reconciliation for missed changes. |
+| Recovery | Shared Journal, scoped memories and a coordinator playbook | Store standing rules, bindings, blockers, decisions and pending actions outside chat. Test recovery with a fresh agent. |
+
+### What we verified
+
+- The Ubuntu daemon reported version `0.19.2`. During the initial inspection the registered MacBook Pro (2) was online on `0.21.3`. These are observations from this setup, not minimum supported versions.
+- The connected tool surface exposed host discovery, agent creation and messaging, activity and status queries, Progress, heartbeats, schedules, permission handling and PR subscriptions.
+- The installed tools used `notifyOnFinish`. The public [MCP reference](https://paseo.sh/docs/mcp.md) also describes subscription-based callbacks on newer interfaces. Check the actual daemon contract before choosing an API. External MCP clients may need to query status and activity themselves.
+- For a handoff that must survive a busy recipient's current turn, prefer `activeTurnBehavior: "queue"` and check the returned guidance. An unread steer can be lost on interruption. Track acceptance separately from the downstream result.
+- The [plugin reference](https://paseo.sh/docs/plugins/reference.md) describes per-daemon installation, host-specific RPCs, client screens and server handlers. The [hooks reference](https://paseo.sh/docs/plugins/hooks.md) describes live lifecycle events. Replaying history does not reproduce every hook. Neither observation establishes reliable remote event delivery.
+
+## Architecture and ownership
+
+| Component | Responsibility |
+| --- | --- |
+| Paseo | Providers, sessions, streaming, workspaces, worktrees, agent messages, native permissions and remote execution |
+| Journal module | Projects, missions, tasks, dependencies, decisions, milestones, scoped rules, pending actions and activity history |
+| Bridge module | Associate missions with Paseo agents, record launch attempts, translate events, reconcile missed updates and wake the coordinator |
+| Coordinator skill | Break down requests, choose workers, arrange reviews, follow up on blockers, verify evidence and brief the user |
+| Plugin UI | Show active missions across projects, work waiting on the user, blockers and links back to Paseo conversations |
+
+One installation keeps the UI, data model and event handling on the same release. Keep Journal independent of Paseo session objects so it can be tested separately. Split the plugins only if another client needs independent deployment or the modules require different trust boundaries.
+
+A Matron project represents a goal that can span several repositories. A Paseo project registers a directory. Link missions to the workspaces they use without requiring a one-to-one mapping.
+
+### Where Journal lives
+
+| Option | Benefit | Cost |
+| --- | --- | --- |
+| Separate SQLite database on each daemon | Simple local prototype | Splits the history and makes cross-host decisions ambiguous |
+| One central Journal on Ubuntu | Shared state with one writer responsible for consistency | Ubuntu must be reachable for new coordination decisions |
+| Existing Matron Journal service | Existing ordered event log, replay, deduplication and potential Matron app compatibility | Must validate authentication, conversation identity, API fit and deployment requirements |
+
+Use a small central store for the trial. Reconsider service reuse if Matron supports external mission origins and worker identities. Installing the same plugin twice does not synchronize its data.
+
+Keep credentials in server code. When the authority is unavailable, show the last known state as stale and defer new dependent launches until reconciliation. Do not copy entire session transcripts into Journal by default.
+
+## Delivery plan
+
+Follow the [implementation workflow](implementation-workflow.md) for build order, independent tasks and acceptance checks.
+
+### 1. Journal and a manual delegation trial
+
+- [x] Check existing Matron APIs for Paseo-only missions. Creation requires a Matron conversation.
+- [x] Verify Ubuntu during the trial, built-in SQLite outside the install directory, rollback and persistence across reload.
+- [x] Record goals, mission acceptance criteria, tasks, prerequisites, blockers, decisions, milestones and evidence. Keep an ordered activity history and stable IDs.
+- [x] Provide a cross-project screen with active work, ready work and questions. Expose `project_create`, `project_list`, `mission_create`, `mission_get`, `mission_list` and `mission_update` as agent tools.
+- [x] Use a short coordinator prompt and native Paseo tools to run the example workflow manually. Record where work requires manual bookkeeping or follow-up.
+
+**Exit check passed in the fixture.** After the former coordinator lost write access and its conversation was archived, a replacement recovered the requester, owners, reviewer, evidence, missing permissions and next actions from Journal. Approval alone kept migration blocked. Matching fixture decisions and a verified merge made one migration eligible. No Mac worker started.
+
+[Steps 1A–1E](phase-1-results.md) passed with 24 regression tests, typecheck, actual plugin reload, agent-scoped tool calls and Chromium dashboard checks. The user decisions, review content, PR outcome and Mac destination were simulated. Keep dispatch manual.
+
+### 2. Bridge and reliable continuation
+
+- [x] Replace the 18 private Bridge files with [ten pinned public files](upstream-bridge.md) for the Phase 1 publication.
+- [ ] Add a repeatable upstream refresh script and check for changed imports.
+- [ ] Verify equivalent validation and tool responses, run the full suite and confirm plugin load, reload and persistence without access to the private fork. Record results before implementing automatic dispatch.
+- [ ] Test a harmless worker on Ubuntu and another on the MacBook. Record which daemon sees each hook, callback, permission request and error. Repeat with a disconnect and a plugin reload in a test environment.
+- [ ] Bind each attempt to its mission, host, workspace and agent. Record intent before dispatch and reconcile uncertain replies before retrying.
+- [ ] Use PR subscriptions to trigger a fresh check of the repository, PR, head, base and merge outcome. Track launch permission separately from merge permission.
+- [ ] Persist pending changes until the coordinator acknowledges the version it inspected. Recheck after reconnect and retain work that is waiting for capacity.
+- [ ] Add remote plugin installations only where local hooks or tools are necessary.
+
+**Exit check** — Duplicate events, a lost launch reply and a coordinator restart produce one verified worker assignment. A denied launch, failed worker, changed PR head or closed unmerged PR cannot silently advance the mission.
+
+### 3. Reusable Coordinator skill
+
+- [ ] Adapt the Matron intake, continuation, session recovery, review and briefing procedures. Delegate implementation and investigation to workers. Keep verification and reporting with the coordinator.
+- [ ] Make the coordinator discoverable from other chats by storing its host and agent IDs. Define how a replacement takes ownership and how results return to the requesting conversation.
+- [ ] Add a bounded heartbeat for stalled work when needed. Use a fresh scheduled agent only for tasks that can reconstruct their context from Journal.
+- [ ] Preserve standing preferences by scope. Summarize decisions and link the relevant conversations and deliverables.
+
+**Exit check** — From a different chat, delegate the example request once. Confirm that the coordinator handles review, asks for the required approval, resumes after a restart and reports the verified outcome without the user chasing workers.
+
+## Source material
+
+### Matron in the adjacent checkouts
+
+- Coordinator instructions (`matron-bridge-private/BRIDGE_COORDINATOR.md`), project intake (`matron-bridge-private/coordinator/procedures/05-take-in-project-work.md`) and continuation (`matron-bridge-private/coordinator/procedures/07-continue-project-work.md`)
+- Session recovery (`matron-bridge-private/coordinator/procedures/30-unstick-a-session.md`), scheduled routines (`matron-bridge-private/coordinator/routines/`) and Bridge overview (`matron-bridge-private/README.md`)
+- Journal design (`matron-journal-private/README.md`) and protocol (`matron-journal-private/docs/protocol.md`)
+
+### Paseo
+
+- [Orchestration](https://paseo.sh/docs/orchestration.md), [example workflows](https://paseo.sh/docs/orchestration-workflows.md), [profiles](https://paseo.sh/docs/agent-profiles.md) and [skills](https://paseo.sh/docs/skills.md)
+- [Schedules and heartbeats](https://paseo.sh/docs/schedules.md), [plugin quickstart](https://paseo.sh/docs/plugins.md), [plugin reference](https://paseo.sh/docs/plugins/reference.md) and [hooks](https://paseo.sh/docs/plugins/hooks.md)
+- Local skill references under `~/.agents/skills/` include `paseo`, `paseo-help`, `paseo-handoff`, `paseo-progress` and `paseo-plugin`. Recheck these against the installed versions before implementation.
