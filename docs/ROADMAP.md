@@ -148,6 +148,12 @@ The [product review](phase-5-product-review.md) and [implementation plan](connec
 - [x] Read an existing project and pending question as the operator. A native fixture answer cleared the question on refresh with stable mission IDs, no launches and no coordinator change. See [Release 1 evidence](phase-5-implementation.md).
 - [x] Verify individual Matron approvals, signed requests, viewer isolation, native answer refresh and revocation in [Phase 5.1](phase-5.1-viewer.md).
 - [x] Add [host-wide switching in Paseo](phase-5.1-viewer.md#switch-journals-in-paseo) with account review and confirmation. Preserve the local Journal.
+- [x] Review [client storage](phase-5.2-client-storage.md) and [pairing](phase-5.2-pairing.md). One approval worked in a probe. Browser storage failed isolation.
+- [x] Define the [signed setup and first-session contract](phase-5.2-contract.md) and verify the offline signing tests.
+- [x] Verify [single approval and isolation](phase-5.2-verification.md) for the first in-memory session in disposable Paseo Web and SDK trials.
+- [x] Review Phase 5.2 and check clock differences during setup, first access and separate approval.
+- [ ] [Verify native Mac dashboard access](phase-5.2-workflow.md#next-handoff) with human approval.
+- [ ] Defer persistent authorization until isolated signing and independent revocation are proven on each supported client.
 - [ ] Repeat the native question, interruption and recovery scenario with human approval in the installed dashboard and native app. Verify device cleanup. Review publication separately.
 - [ ] Contribute one attributed milestone to an existing mission. Verify retries, interruption and ownership changes cannot duplicate it.
 - [ ] Close Paseo and continue in Matron. Reconnect and verify the same records. Reassess deeper automation only after that trial.

@@ -1,6 +1,5 @@
 import {
   type PluginScreenProps,
-  useHosts,
   useRpc,
 } from "@getpaseo/plugin/client"
 import { ExternalLink, ScrollView } from "@getpaseo/plugin/client/ui"
@@ -8,9 +7,10 @@ import { useQuery } from "@tanstack/react-query"
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Pressable, StyleSheet, Text, View } from "react-native"
 import { dashboardRpc } from "../shared/dashboard.ts"
-import { viewerRpc } from "../shared/viewer.ts"
+import { firstViewerRpc, viewerRpc } from "../shared/viewer.ts"
 import { createViewer } from "./proof.ts"
-import { JournalSwitch } from "./journal-switch.tsx"
+import { firstProjects, sameSource, type Approval, type DashboardSession } from "./approval.ts"
+import { JournalSwitch, useSelection } from "./journal-switch.tsx"
 import type { NativeView } from "../shared/native.ts"
 import type { Project } from "../shared/model.ts"
 
@@ -320,18 +320,16 @@ function MissionCard({ mission, navigation, styles }: { mission: Mission; naviga
 
 type NativeState =
   | { state: "denied" | "unavailable", message?: string }
+  | { state: "opening", expiresAt?: number }
   | { state: "pairing", code: string, expiresAt: number, pending: boolean }
-  | { state: "ready" | "stale", view: NativeView, expiresAt?: number }
+  | { state: "ready" | "stale", view: NativeView }
 
 type Target =
-  | { action: "claim" | "projects" | "logout", id?: never }
+  | { action: "claim" | "projects", id?: never }
   | { action: "project", id: string }
   | { action: "mission", id: string }
-type Session = {
-  viewer: Awaited<ReturnType<typeof createViewer>>, id: string, seq: number, expiresAt: number,
-}
 type NativeControls = {
-  authorize?: () => void, check?: () => void, logout?: () => void,
+  authorize?: () => void, logout?: () => void, hostDevice?: boolean,
   navigate?: (target: Target) => void,
 }
 
@@ -341,27 +339,37 @@ function currentTarget(view: NativeView): Target {
   return { action: "projects" }
 }
 
-function ConnectedDashboard({ theme, layout, scope, journalSwitch }: Pick<PluginScreenProps, "theme" | "layout"> & { scope: string, journalSwitch: ReactNode }) {
+const expired = "Your approval expired. Authorize again to continue."
+const hostWarning = "Revoking the host device in Matron blocks access for everyone on this host."
+
+function ConnectedDashboard({ theme, layout, scope, serverId, approval, journalSwitch }: Pick<PluginScreenProps, "theme" | "layout"> & {
+  scope: string, serverId: string, approval: Approval, journalSwitch: ReactNode,
+}) {
   const request = useRpc(viewerRpc)
+  const first = useRpc(firstViewerRpc)
+  const read = useRpc(dashboardRpc)
   const [result, setResult] = useState<NativeState>({ state: "denied" })
   const [busy, setBusy] = useState(false)
   const active = useRef(false)
   const inFlight = useRef(false)
-  const session = useRef<Session | null>(null)
+  const session = useRef<DashboardSession | null>(null)
 
-  useEffect(() => {
-    active.current = true
-    return () => {
-      active.current = false
-      inFlight.current = false
-      session.current = null
-    }
-  }, [])
+  const close = useCallback(() => {
+    const current = session.current
+    session.current = null
+    inFlight.current = false
+    if (!current || (current.expiresAt !== undefined && current.expiresAt <= Date.now())) return
+    const seq = ++current.seq
+    void current.viewer.sign(scope, current.id, seq, "logout")
+      .then(signature => request({ action: "logout", scope, session: current.id, seq, signature }))
+      .catch(() => {})
+  }, [scope, request])
 
   const clear = useCallback((message?: string) => {
-    session.current = null
+    close()
+    setBusy(false)
     setResult({ state: "denied", message })
-  }, [])
+  }, [close])
 
   async function authorize() {
     if (!active.current || inFlight.current || session.current) return
@@ -398,66 +406,136 @@ function ConnectedDashboard({ theme, layout, scope, journalSwitch }: Pick<Plugin
     const { action, id } = target
     const current = session.current
     if (!active.current || !current || inFlight.current) return
-    if (current.expiresAt <= Date.now()) {
-      clear("Your approval expired. Authorize again to continue.")
+    if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) {
+      clear(expired)
       return
     }
     inFlight.current = true
     setBusy(true)
-    if (action === "logout") setResult({ state: "denied" })
+    let done!: () => void
+    current.reading = new Promise<void>(resolve => { done = resolve })
     try {
-      const seq = ++current.seq
+      const seq = current.seq + 1
       const signature = await current.viewer.sign(scope, current.id, seq, action, id)
       if (!active.current || session.current !== current) return
+      if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) return clear(expired)
+      current.seq = seq
       const response = await request({ ...target, scope, session: current.id, seq, signature })
+      // A failed read must also lock a session parked during navigation.
+      const ready = response.state === "ready" && response.view.scope === scope &&
+        (action === "claim" ? response.view.kind === "projects" :
+          current.source && sameSource(response.view.source, current.source))
+      if (!ready && current.source) approval.invalidate(current)
       if (!active.current || session.current !== current) return
-      if (action === "logout") {
-        clear("Signed out. Revoke the paired device in Matron to remove it.")
-      } else if (current.expiresAt <= Date.now()) {
-        clear("Your approval expired. Authorize again to continue.")
-      } else if (response.state === "ready" && response.view.scope === scope && response.expiresAt > Date.now()) {
-        current.expiresAt = response.expiresAt
-        setResult({ state: "ready", view: response.view, expiresAt: response.expiresAt })
+      if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) {
+        clear(expired)
+      } else if (ready) {
+        current.source = response.view.source
+        current.expiresAt = undefined
+        setResult({ state: "ready", view: response.view })
       } else if (response.state === "pending" && action === "claim") {
         setResult(previous => previous.state === "pairing" ? { ...previous, pending: true } : previous)
       } else {
         clear("Matron could not verify access. Authorize again to continue.")
       }
     } catch {
+      approval.invalidate(current)
       if (active.current && session.current === current) {
-        clear(action === "logout"
-          ? "This screen is signed out. Revoke the paired device in Matron to remove it."
-          : "Matron could not verify access. Authorize again to continue.")
+        clear("Matron could not verify access. Authorize again to continue.")
       }
     } finally {
-      inFlight.current = false
-      if (active.current) setBusy(false)
+      current.reading = undefined
+      done()
+      if (active.current && session.current === current) {
+        inFlight.current = false
+        setBusy(false)
+      }
     }
-  }, [scope, request, clear])
+  }, [approval, scope, request, clear])
+
+  useEffect(() => {
+    active.current = true
+    let mounted = true
+    function stop() {
+      mounted = active.current = false
+      const current = session.current
+      if (current?.source) {
+        approval.park(serverId, scope, current)
+        session.current = null
+        inFlight.current = false
+      } else close()
+    }
+    const remove = approval.onClose(stop)
+
+    // Wait until mount effects settle before consuming the one-use handoff.
+    void Promise.resolve().then(async () => {
+      if (!mounted) return
+      const resumed = approval.resume(serverId, scope)
+      if (resumed) {
+        session.current = resumed
+        setResult({ state: "opening" })
+        setBusy(true)
+        // Let any signed request from the previous screen settle before advancing its counter.
+        await resumed.reading
+        if (!mounted || session.current !== resumed) return
+        if (!resumed.source) return clear("Matron could not verify access. Authorize again to continue.")
+        await submit({ action: "projects" })
+        return
+      }
+      const saved = approval.take(serverId, scope)
+      if (!saved) return
+      const { session: id, expiresAt } = saved.first
+      const current: DashboardSession = { viewer: saved.viewer, id, seq: 1, expiresAt, hostDevice: true }
+      const live = () => mounted && session.current === current
+      session.current = current
+      inFlight.current = true
+      setBusy(true)
+      setResult({ state: "opening", expiresAt })
+      try {
+        const selected = await read({ scopeOnly: true })
+        if (selected.mode !== "connected" || selected.scope !== scope) throw Error("Journal changed")
+        const view = await firstProjects(saved, first, live)
+        if (!live()) return
+        current.source = view.source
+        current.expiresAt = undefined
+        inFlight.current = false
+        setBusy(false)
+        setResult({ state: "ready", view })
+      } catch {
+        if (live()) clear("Could not verify first access. Authorize this dashboard separately. " + hostWarning)
+      }
+    })
+    return () => { remove(); stop() }
+    // RPC callbacks can change on rerender. Only a different host or scope ends this mount.
+  }, [approval, serverId, scope])
 
   const expiresAt = "expiresAt" in result ? result.expiresAt : undefined
   useEffect(() => {
     if (expiresAt === undefined) return
-    const timer = setTimeout(
-      () => clear("Your approval expired. Authorize again to continue."),
-      Math.max(0, expiresAt - Date.now()),
-    )
-    return () => clearTimeout(timer)
-  }, [expiresAt, clear])
+    const current = session.current
+    return approval.schedule(() => {
+      if (session.current === current && current?.expiresAt === expiresAt) clear(expired)
+    }, expiresAt - Date.now())
+  }, [approval, expiresAt, clear])
+
+  useEffect(() => {
+    if (busy || result.state !== "pairing") return
+    return approval.schedule(() => { void submit({ action: "claim" }) }, 2000)
+  }, [approval, busy, result, submit])
 
   const view = result.state === "ready" ? result.view : undefined
   useEffect(() => {
     if (!view) return
-    const timer = setTimeout(() => { void submit(currentTarget(view)) }, 15000)
-    return () => clearTimeout(timer)
-  }, [view, submit])
+    return approval.schedule(() => { void submit(currentTarget(view)) }, 15000)
+  }, [approval, view, submit])
 
   return <NativeDashboard theme={theme} layout={layout} scope={scope} result={result} refreshing={busy} journalSwitch={journalSwitch}
     refresh={() => { if (view) void submit(currentTarget(view)) }}
     controls={{
       authorize: () => { void authorize() },
-      check: () => { void submit({ action: "claim" }) },
-      logout: () => { void submit({ action: "logout" }) },
+      hostDevice: session.current?.hostDevice,
+      logout: () => clear(session.current?.hostDevice ? "Signed out. " + hostWarning :
+        "Signed out. Revoke any unused dashboard device in Matron."),
       navigate: target => { void submit(target) },
     }} />
 }
@@ -482,7 +560,7 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
           {(data || !controls) && <Pressable accessibilityRole="button" disabled={refreshing} onPress={refresh} style={styles.button}>
             <Text style={styles.copy}>{refreshing ? "Refreshing…" : "Refresh"}</Text>
           </Pressable>}
-          {data && controls?.logout && <Pressable accessibilityRole="button" disabled={refreshing} onPress={controls.logout} style={styles.button}>
+          {data && controls?.logout && <Pressable accessibilityRole="button" onPress={controls.logout} style={styles.button}>
             <Text style={styles.copy}>Sign out</Text>
           </Pressable>}
         </View>
@@ -492,22 +570,21 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
         <Text style={styles.sectionTitle}>Approve in Matron</Text>
         <Text selectable style={styles.projectTitle}>{result.code}</Text>
         <Text style={styles.description}>
-          Enter this code in Matron using the connected account. Only approve the code you see here.
+          On the native Matron device holding the approval key for the connected account, open Add Agent.
+          Enter only the code shown here. Paseo checks automatically.
         </Text>
         <Text style={styles.description}>
           Approval creates a Matron agent device with write access. The dashboard reads only. Revoke the device in Matron when you are done.
         </Text>
         {result.pending && <Text accessibilityRole="alert" style={styles.copy}>Waiting for approval in Matron.</Text>}
         <View style={styles.filters}>
-          <Pressable accessibilityRole="button" disabled={refreshing} onPress={controls?.check} style={styles.button}>
-            <Text style={styles.copy}>{refreshing ? "Checking…" : "Check approval"}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" disabled={refreshing} onPress={controls?.logout} style={styles.button}>
+          <Pressable accessibilityRole="button" onPress={controls?.logout} style={styles.button}>
             <Text style={styles.copy}>Cancel</Text>
           </Pressable>
         </View>
       </View>}
-      {!data && result.state !== "pairing" && <View accessibilityRole="alert" style={styles.statusBox}>
+      {result.state === "opening" && <Text style={styles.description}>Verifying access to projects…</Text>}
+      {!data && result.state !== "pairing" && result.state !== "opening" && <View accessibilityRole="alert" style={styles.statusBox}>
         <Text style={styles.sectionTitle}>{result.state === "denied" && controls ? "Dashboard locked" : "Journal unavailable"}</Text>
         <Text style={styles.description}>{"message" in result && result.message ? result.message : controls
           ? "Authorize this dashboard in Matron to read Journal records."
@@ -519,7 +596,7 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
       </View>}
       {data && <>
         {controls && <Text style={styles.description}>
-          Matron device #{data.source.deviceId}. Revoke it in Matron to remove its access.
+          Matron device #{data.source.deviceId}. {controls.hostDevice ? hostWarning : "Revoke this dashboard device in Matron when finished."}
         </Text>}
         {data.kind !== "projects" && controls?.navigate &&
           <Pressable accessibilityRole="button" disabled={refreshing}
@@ -571,21 +648,15 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
   )
 }
 
-export function DashboardScreen({ host, layout, navigation, theme }: PluginScreenProps) {
+export function DashboardScreen({ host, layout, navigation, theme, approval }: PluginScreenProps & { approval: Approval }) {
   const styles = useStyles(theme, layout.compact)
   const [filter, setFilter] = useState<Filter>("all")
   const readDashboard = useRpc(dashboardRpc)
-  const hostStatus = useHosts().find(candidate => candidate.serverId === host.id)?.status
-  const unavailable = hostStatus !== undefined && hostStatus !== "online"
+  const { selection, offline: unavailable, status: hostStatus } = useSelection(host.id, approval)
   const policy = {
     enabled: !unavailable, networkMode: "always", retry: false, gcTime: 0,
     refetchInterval: 15000, refetchOnWindowFocus: "always", refetchOnReconnect: "always",
   } as const
-  const selection = useQuery({
-    ...policy,
-    queryKey: ["journal-scope", host.id],
-    queryFn: () => readDashboard({ scopeOnly: true }),
-  })
   const scope = selection.data?.scope
   const query = useQuery({
     ...policy,
@@ -595,10 +666,11 @@ export function DashboardScreen({ host, layout, navigation, theme }: PluginScree
   })
   const journalSwitch = !unavailable && !selection.isError && selection.data && <JournalSwitch
     key={host.id + "/" + selection.data.scope} host={host} theme={theme}
-    mode={selection.data.mode} scope={selection.data.scope} />
+    mode={selection.data.mode} scope={selection.data.scope} approval={approval} />
   const connected = selection.data?.mode === "connected" ? selection.data : undefined
   if (connected && hostStatus === "online" && !selection.isError) {
-    return <ConnectedDashboard key={host.id + "/" + connected.scope} theme={theme} layout={layout} scope={connected.scope} journalSwitch={journalSwitch} />
+    return <ConnectedDashboard key={host.id + "/" + connected.scope} theme={theme} layout={layout} scope={connected.scope}
+      serverId={host.id} approval={approval} journalSwitch={journalSwitch} />
   }
   if (connected || query.data?.mode === "connected" || selection.isError) {
     return <NativeDashboard theme={theme} layout={layout} scope={scope ?? ""}

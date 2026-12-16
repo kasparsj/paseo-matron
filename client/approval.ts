@@ -1,0 +1,230 @@
+import type { Source } from "../shared/native.ts"
+import {
+  setupIntent,
+  type FirstSession, type SetupIntent, type SetupReply, type SetupRequest, type SwitchReply,
+} from "../shared/switch.ts"
+import type { FirstViewerReply, FirstViewerRequest } from "../shared/viewer.ts"
+import type { Viewer } from "./proof.ts"
+
+type Target = Omit<Extract<SetupIntent, { action: "pair" }>, "action" | "publicKey">
+type Step = Extract<SetupReply, { state: "pairing" | "review" }>
+export type DashboardSession = {
+  viewer: Viewer, id: string, seq: number, expiresAt?: number, source?: Source, hostDevice?: boolean,
+  reading?: Promise<void>,
+}
+type Handoff = { first: FirstSession, viewer: Viewer }
+export type Approval = ReturnType<typeof createApproval>
+export type Setup = ReturnType<Approval["begin"]>
+
+const errors = {
+  denied: "Setup expired or the Journal changed.",
+  "account-mismatch": "The approving Matron account does not match.",
+  "pending-work": "Resolve pending local worker attempts before switching.",
+  unavailable: "Could not verify setup. Check the Journal address and host permissions.",
+}
+
+export function sameSource(a: Source, b: Source) {
+  return a.endpoint === b.endpoint && a.account === b.account &&
+    a.accountId === b.accountId && a.deviceId === b.deviceId
+}
+
+function requireValid(condition: boolean) {
+  if (!condition) throw Error("Could not verify approval")
+}
+
+// The client contribution holds the signing key across navigation, never the displayed records.
+export function createApproval() {
+  let pluginInstance: string | undefined
+  let pending: Setup | undefined
+  let committing: Promise<void> | undefined
+  let release: (() => void) | undefined
+  let handoff: Handoff | undefined
+  let parked: { serverId: string, scope: string, session: DashboardSession } | undefined
+  let expiry: ReturnType<typeof setTimeout> | undefined
+  let closed = false
+  const cleanups = new Set<() => void>()
+
+  function drop() {
+    clearTimeout(expiry)
+    handoff = undefined
+  }
+
+  function begin(target: Target, viewer: Viewer, request: (input: SetupRequest) => Promise<SetupReply>) {
+    requireValid(!closed && !pending && !handoff)
+    const base = { ...target, publicKey: viewer.publicKey }
+    let step: Step | undefined
+    let busy = false
+
+    async function prove(intent: SetupIntent, deadline: number) {
+      const live = () => (intent.action === "cancel" || pending === operation) && Date.now() < deadline
+      requireValid(live())
+      const issued = await request({ action: "challenge", intent })
+      if (issued.state === "error") return issued
+      if (issued.state !== "challenge") throw Error("Missing challenge")
+      const { challenge } = issued
+      requireValid(live() && challenge.expiresAt > Date.now() && challenge.expiresAt <= deadline)
+      pluginInstance ??= challenge.pluginInstance
+      requireValid(challenge.pluginInstance === pluginInstance)
+      const signature = await viewer.setup(intent, challenge)
+      requireValid(live() && challenge.expiresAt > Date.now())
+      const reply = await request({ action: "prove", nonce: challenge.nonce, signature })
+      if (Date.now() >= challenge.expiresAt) {
+        if (reply.state === "pairing" || reply.state === "review") abandon(reply)
+        throw Error("Challenge expired")
+      }
+      return reply
+    }
+
+    function abandon(current: Step) {
+      if (current.expiresAt > Date.now()) {
+        void prove({ ...base, action: "cancel", ticket: current.ticket }, current.expiresAt).catch(() => {})
+      }
+    }
+
+    function finish() {
+      pending = undefined
+      release?.()
+      release = undefined
+      committing = undefined
+    }
+
+    function cancel() {
+      if (pending !== operation) return
+      finish()
+      if (step) abandon(step)
+    }
+
+    async function run(action: "pair" | "check" | "confirm"): Promise<SwitchReply> {
+      requireValid(pending === operation && !busy)
+      let intent: SetupIntent
+      if (action === "pair" && !step) {
+        intent = setupIntent.parse({ ...base, action })
+      } else if (action === "check" && step?.state === "pairing") {
+        intent = { ...base, action, ticket: step.ticket }
+      } else if (action === "confirm" && step?.state === "review") {
+        // Keep a background scope refresh from unmounting review before the commit reply.
+        committing = new Promise(resolve => { release = resolve })
+        const { accountId, deviceId } = step.source
+        intent = { ...base, action, ticket: step.ticket, accountId, deviceId }
+      } else {
+        throw Error("Unexpected setup step")
+      }
+
+      busy = true
+      try {
+        const deadline = step?.expiresAt ?? Infinity
+        const reply = await prove(intent, deadline)
+        if (pending !== operation || Date.now() >= deadline) {
+          if (reply.state === "pairing" || reply.state === "review") abandon(reply)
+          throw Error("Setup stopped")
+        }
+        if (reply.state === "error") {
+          cancel()
+          return { state: "error", message: errors[reply.reason] }
+        }
+        if (action === "check" && reply.state === "pending") return reply
+        if (action === "pair" && reply.state === "pairing" && reply.expiresAt > Date.now()) {
+          step = reply
+          return reply
+        }
+        if (action === "check" && reply.state === "review") {
+          const previous = step
+          step = reply
+          requireValid(reply.ticket !== previous?.ticket && reply.expiresAt > Date.now() &&
+            reply.source.endpoint === base.endpoint && reply.source.account === base.account)
+          return reply
+        }
+        if (action === "confirm" && reply.state === "changed" && step?.state === "review") {
+          const { first } = reply
+          requireValid(first.serverId === base.serverId && first.localScope === base.localScope &&
+            first.scope !== base.localScope && first.publicKey === base.publicKey &&
+            first.pluginInstance === pluginInstance && sameSource(first, step.source) &&
+            first.expiresAt > Date.now())
+          finish()
+          handoff = { first, viewer }
+          expiry = setTimeout(drop, first.expiresAt - Date.now())
+          return { state: "changed", mode: "connected", scope: first.scope }
+        }
+        throw Error("Unexpected setup reply")
+      } catch {
+        cancel()
+        throw Error("Setup failed")
+      } finally {
+        busy = false
+      }
+    }
+
+    const operation = { run, cancel }
+    pending = operation
+    return operation
+  }
+
+  function observe(serverId: string, connectedScope?: string) {
+    if (parked && (parked.serverId !== serverId || parked.scope !== connectedScope)) parked = undefined
+    if (handoff && (handoff.first.serverId !== serverId || handoff.first.scope !== connectedScope ||
+      handoff.first.expiresAt <= Date.now())) drop()
+  }
+
+  return {
+    begin, observe,
+    waitForCommit: () => committing,
+    park(serverId: string, scope: string, session: DashboardSession) {
+      if (!closed && session.source && !session.expiresAt) parked = { serverId, scope, session }
+    },
+    invalidate(session: DashboardSession) {
+      session.source = undefined
+      if (parked?.session === session) parked = undefined
+    },
+    resume(serverId: string, scope: string) {
+      observe(serverId, scope)
+      const session = parked?.session
+      parked = undefined
+      return session
+    },
+    take(serverId: string, scope: string) {
+      observe(serverId, scope)
+      const saved = handoff
+      drop()
+      return saved
+    },
+    schedule(callback: () => void, delay: number) {
+      if (closed) return
+      const timer = setTimeout(callback, Math.max(0, delay))
+      const stop = () => clearTimeout(timer)
+      cleanups.add(stop)
+      return () => { stop(); cleanups.delete(stop) }
+    },
+    onClose(cleanup: () => void) {
+      cleanups.add(cleanup)
+      return () => { cleanups.delete(cleanup) }
+    },
+    close() {
+      closed = true
+      parked = undefined
+      pending?.cancel()
+      drop()
+      for (const cleanup of cleanups) cleanup()
+      cleanups.clear()
+    },
+  }
+}
+
+export async function firstProjects({ first, viewer }: Handoff,
+  request: (input: FirstViewerRequest) => Promise<FirstViewerReply>, active: () => boolean) {
+  const { scope, session, expiresAt } = first
+  const live = () => active() && Date.now() < expiresAt
+  requireValid(live())
+  const issued = await request({ action: "challenge", scope, session })
+  if (issued.state !== "challenge") throw Error("First access denied")
+  const { challenge } = issued
+  requireValid(live() && challenge.expiresAt > Date.now() &&
+    challenge.expiresAt <= expiresAt &&
+    challenge.pluginInstance === first.pluginInstance)
+  const signature = await viewer.first(first, challenge)
+  requireValid(live() && challenge.expiresAt > Date.now())
+  const reply = await request({ action: "prove", nonce: challenge.nonce, signature })
+  if (reply.state !== "ready" || !live() || challenge.expiresAt <= Date.now() ||
+    reply.view.kind !== "projects" || reply.view.scope !== scope || !sameSource(reply.view.source, first))
+    throw Error("First access denied")
+  return reply.view
+}

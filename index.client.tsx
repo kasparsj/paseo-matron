@@ -1,5 +1,6 @@
-import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client"
+import type { PluginClientContext, PluginScreenProps, PluginSidebarItemProps, PluginSurfaceProps } from "@getpaseo/plugin/client"
 import { SidebarRow } from "@getpaseo/plugin/client/ui"
+import { createApproval } from "./client/approval.ts"
 import { DashboardScreen } from "./client/dashboard.tsx"
 import { JournalSettings } from "./client/journal-switch.tsx"
 
@@ -17,12 +18,18 @@ function DashboardItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
 }
 
 export default function contribute(client: PluginClientContext) {
+  const approval = createApproval()
+  const openDashboard = () => client.openScreen({ screenId: screen })
   const removeSettings = client.addSettingsScreen({
-    id: "journal", title: "Journal", icon: "Database", Component: JournalSettings,
+    id: "journal", title: "Journal", icon: "Database",
+    Component: (props: PluginSurfaceProps) => <JournalSettings {...props} approval={approval} openDashboard={openDashboard} />,
   })
-  const removeScreen = client.addScreen({ id: screen, title, Component: DashboardScreen })
+  const removeScreen = client.addScreen({
+    id: screen, title, Component: (props: PluginScreenProps) => <DashboardScreen {...props} approval={approval} />,
+  })
   const removeItem = client.addSidebarHeaderItem({ id: screen, title, Component: DashboardItem })
   return () => {
+    approval.close()
     removeSettings()
     removeItem()
     removeScreen()

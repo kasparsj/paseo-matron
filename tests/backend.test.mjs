@@ -1,3 +1,5 @@
+import { viewers } from "../server/viewer.ts"
+import { createViewer } from "../client/proof.ts"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
@@ -183,7 +185,9 @@ test("late PR replies, approvals, grants, CLI and hooks stay outside the new gen
   }
   const connected = {}
   t.after(contribute({ handle: (rpc, run) => { connected[rpc.name] = run }, addHook() {} }))
-  assert.deepEqual(Object.keys(connected).sort(), ["dashboard", "journal.switch", "operator.execute", "viewer"])
+  assert.deepEqual(Object.keys(connected).sort(), [
+    "dashboard", "journal.setup", "journal.switch", "operator.execute", "viewer", "viewer.first",
+  ])
   assert.deepEqual(connected.dashboard({}, {}), deny)
   assert.equal(dashboardRpc.output.safeParse({ ...deny, projects: [] }).success, false)
   assert.equal(dashboardRpc.input.safeParse({ account: user.name }).success, false)
@@ -196,4 +200,33 @@ test("late PR replies, approvals, grants, CLI and hooks stay outside the new gen
   assert.deepEqual(fresh.dashboard(), snapshot)
   await assert.rejects(execute(fresh, {}, token), /grant/)
   assert.throws(() => journal.dashboard(), /backend changed/)
+})
+
+test("only a successful new viewer displaces the least recently used approved session", async t => {
+  const { home, pair } = setup(t)
+  await pair()
+  const { scope } = backend(home)
+  const service = viewers(home, scope)
+  t.after(service.close)
+  async function start() {
+    const key = await createViewer()
+    const { session } = await service.handle({ scope, action: "start", publicKey: key.publicKey })
+    assert.ok(session)
+    let seq = 0
+    return async action => {
+      const signature = await key.sign(scope, session, ++seq, action)
+      return (await service.handle({ scope, session, seq, action, signature })).state
+    }
+  }
+  const clients = []
+  for (let i = 0; i < 16; i++) {
+    const send = await start()
+    assert.equal(await send("claim"), "ready")
+    clients.push(send)
+  }
+  const next = await start()
+  assert.equal(await clients[0]("projects"), "ready")
+  assert.equal(await next("claim"), "ready")
+  assert.equal(await clients[1]("projects"), "denied")
+  assert.equal(await clients[0]("projects"), "ready")
 })

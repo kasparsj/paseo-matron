@@ -12,16 +12,18 @@ function upstream(file) {
   return import(pathToFileURL(join(root, file)))
 }
 
-export async function server(t, ttlMs) {
+export async function server(t, ttlMs, signed = false) {
   assert.ok(root, "Set JOURNAL_CHECKOUT to a disposable public checkout")
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim()
   assert.equal(git("rev-parse", "HEAD"), pin)
   assert.equal(git("status", "--porcelain"), "", "Use a clean public checkout")
   const { startTestServer } = await upstream("test/helpers.js")
   const { makePairStore } = await upstream("src/pairing.js")
+  const approval = signed && await upstream("test/approval-helpers.js")
   const mediaDir = mkdtempSync(join(tmpdir(), "journal-media-"))
   t.after(() => rmSync(mediaDir, { recursive: true, force: true }))
   const s = await startTestServer({
+    ...(signed && { tokenKey: approval.TEST_TOKEN_KEY, publicUrl: approval.TEST_PUBLIC_URL }),
     bind: "127.0.0.1", pairs: makePairStore({ ttlMs }), mediaDir, preapproveKey: randomBytes(32).toString("hex"),
   })
   t.after(() => s.close())
@@ -33,17 +35,29 @@ export async function server(t, ttlMs) {
   }
   const { createUser, createClientDevice } = await upstream("src/auth.js")
   async function client(name) {
-    const { id } = await createUser(s.db, name, "fixture")
+    const { id } = await createUser(s.db, name, signed ? approval.TEST_PASSWORD : "fixture")
     const { token } = createClientDevice(s.db, id, name + "-client")
     const approve = code => call(token, "/pair/approve", { pair_code: code, agent_name: "reader" })
     const revoke = device => call(token, "/devices/" + device + "/revoke", {})
     return { name, id, token, approve, revoke }
   }
-  return { db: s.db, base: s.base, http: s.server, client, call }
+  async function enableSigning({ name, id, token }) {
+    const { secret } = await approval.enableTwoFactor(s, token)
+    const key = await approval.enrolKeyByPassword(s, { token, userId: id, secret })
+    const sign = subject => approval.signAccount(s, { token, key, subject, user: name })
+    const approve = async code => call(token, "/pair/approve", {
+      pair_code: code, agent_name: "reader", approval: await sign({ op: "pair_bridge", code, name: "reader" }),
+    })
+    const revoke = async device => call(token, "/devices/" + device + "/revoke", {
+      approval: await sign({ op: "revoke_device", device: String(device) }),
+    })
+    return { approve, revoke }
+  }
+  return { enableSigning, db: s.db, base: s.base, http: s.server, client, call }
 }
 
-export async function journalFixture(t) {
-  const { db, base, http, call, client } = await server(t)
+export async function journalFixture(t, { signed = false } = {}) {
+  const { enableSigning, db, base, http, call, client } = await server(t, undefined, signed)
   const { createAgent } = await upstream("src/auth.js")
   const { makeWsClient } = await upstream("test/helpers.js")
   const { pinDevicePrivate } = await upstream("src/db.js")
@@ -100,6 +114,8 @@ export async function journalFixture(t) {
     userId: alice.id, slug: "ci", displayName: "CI", scopes: ["messages"],
     tokenHash: hashIntegrationToken(integration),
   })
+
+  if (signed) Object.assign(alice, await enableSigning(alice))
 
   // Count row changes independently of request logs, including updates that leave totals unchanged.
   db.exec("CREATE TEMP TABLE audit (name TEXT)")

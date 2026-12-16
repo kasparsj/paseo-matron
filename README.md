@@ -12,7 +12,7 @@ Paseo Matron is a Paseo plugin for coordinating work across repositories and mac
 
 Paseo Matron is aimed at people who already use Paseo and want Matron’s project coordination workflow inside it. Paseo provides conversations, agent providers, workspaces, worktrees, messaging and runtime permission prompts.
 
-**If you already use Matron**, the [connected trial](#read-a-disposable-matron-journal) reads existing projects, missions, questions and milestones in a private terminal or a separately authorized dashboard. Answer in Matron and refresh Paseo. The dashboard is read-only, but each approval creates a **write-capable Matron device**. Use a disposable account and revoke the device afterward. Standalone mode still uses SQLite offline. See [dashboard authorization and test limits](docs/phase-5.1-viewer.md).
+**If you already use Matron**, the [connected trial](#read-a-disposable-matron-journal) reads existing projects, missions, questions and milestones in a private terminal or an authorized dashboard. Answer in Matron and refresh Paseo. The dashboard is read-only, but each approval creates a **write-capable Matron device**. Use a disposable account and revoke the device afterward. Standalone mode still uses SQLite offline. See [dashboard authorization and test limits](docs/phase-5.2-verification.md).
 
 | Workflow | Matron today | Paseo Matron MVP | Later plans |
 | --- | --- | --- | --- |
@@ -54,13 +54,15 @@ In standalone mode, use the **Matron** sidebar item on that host. The dashboard 
 Open **Matron** on the intended Paseo host or go to **Settings → Plugins → Paseo Matron → Journal**. The choice applies to everyone using that host. Anyone with Paseo's daemon management permission can change it. Use a private host and a disposable account for the trial.
 
 1. Select **Connect remote Journal**. Enter the Journal HTTPS origin, such as `https://journal.example.com`, and your Matron account name.
-2. Select **Get host pairing code**. Approve only that code in native Matron and name the device so you can identify it later.
-3. Select **Check host approval**. Verify the origin, account name, account ID and device ID. Select **Use remote Journal**. Pending local worker attempts must be resolved first.
-4. Open **Matron → Authorize with Matron**. Approve this separate dashboard code in the same account, then select **Check approval**. Open a project or mission. Answer questions in Matron and refresh Paseo.
+2. Select **Get host pairing code**. On a Matron device with the approval key, use **Add Agent** to approve that code. Name the device so you can identify it later.
+3. Paseo checks for approval automatically. Verify the origin, account name, account ID and device ID. Select **Use remote Journal**. Resolve any pending local worker attempts first.
+4. Open **Matron**. On a client with Web Crypto, open the first dashboard within 15 minutes of confirmation to use the same approval. An unused reservation then expires. On other clients or an existing connection, select **Authorize with Matron** and approve the dashboard code separately.
 
-The switch takes effect without a terminal or plugin reload. Other clients see it on their next refresh. Remote mode keeps local SQLite records intact and disables local tools, decisions, dispatch and PR watches. The dashboard needs Web Crypto. It refreshes every 15 seconds and locks after 15 minutes or a failed read.
+The switch takes effect immediately. Other clients see it on their next refresh. Remote mode keeps local SQLite records intact and disables local tools, decisions, dispatch and PR watches. Answer questions in Matron.
 
-**Both devices can write in Matron.** The plugin only reads tracker data. Keep the daemon home private and isolate it from untrusted processes and agent shells. Never paste pairing codes or credentials into chat or logs. Sign out and revoke the dashboard device in Matron after use. Check for unused devices after interrupted, canceled or mismatched pairing.
+**Dashboard access has no fixed timeout.** The dashboard uses Web Crypto and refreshes every 15 seconds while visible. You can leave the screen and return while Paseo stays loaded. The signing key stays in memory. Signing out, reloading the page, restarting the client or daemon, switching Journals or failing an access check locks the dashboard. The host keeps up to 16 approved dashboard sessions. A new approval can replace the least recently used idle session. To regain access, use **Authorize with Matron**.
+
+**Matron grants write access to each paired device.** The plugin only reads tracker data. Keep the daemon home private and isolate it from untrusted processes and agent shells. Never paste pairing codes or credentials into chat or logs. Signing out leaves the device registered in Matron. Revoke unused dashboard devices there, including after interrupted pairing. Revoking the host device blocks everyone using that connection.
 
 To return, select **Switch to local Journal → Use local Journal**. This forgets the host credential and restores local records. Revoke the host device separately in Matron. Reopen Coordinator sessions to restore their tools. Use `recheck` for interrupted PR checks.
 

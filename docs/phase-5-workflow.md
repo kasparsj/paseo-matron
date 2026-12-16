@@ -6,6 +6,8 @@ The [protocol experiment](connected-journal-probe.md) established what a paired 
 
 **Current status.** [Operator verification](phase-5-verification.md) covers 5A and 5B with scripted approval. [Phase 5.1](phase-5.1-viewer.md) demonstrates 5C with separate signed viewer requests, a disposable Journal and scripted approvals. Human verification in the installed UI remains open. Release 1 acceptance is still open.
 
+**Next workflow.** [Phase 5.2](phase-5.2-workflow.md) separates single approval from persistent client access. See the [integration checks](phase-5.2-verification.md) for the in-memory session lifetime and remaining platform checks.
+
 ## Original work assignments
 
 | Owner | Scope | Deliverable |

@@ -79,7 +79,7 @@ test("logout discards in-flight records and operator revocation blocks independe
   assert.deepEqual(await f.send(await second("projects")), denied)
 })
 
-test("pending and authorized sessions expire and a backend change invalidates all proofs", async t => {
+test("pending pairing expires, authorized access survives overnight until a backend change", async t => {
   const f = await setup(t)
   let now = Date.now()
   t.mock.method(Date, "now", () => now)
@@ -89,10 +89,11 @@ test("pending and authorized sessions expire and a backend change invalidates al
   const next = await f.start()
   const result = await f.send(await next("claim"))
   assert.equal(result.state, "ready")
-  now = result.expiresAt
-  assert.deepEqual(await f.send(await next("projects")), denied)
+  now += 12 * 60 * 60 * 1000
+  assert.equal((await f.send(await next("projects"))).state, "ready")
   const last = await f.start()
   assert.equal((await f.send(await last("claim"))).state, "ready")
   switchStandalone(f.home)
+  assert.deepEqual(await f.send(await next("projects")), denied)
   assert.deepEqual(await f.send(await last("projects")), denied)
 })

@@ -17,7 +17,7 @@ const cleanup = " Check Matron for an issued device and revoke it if unused."
 
 // Paseo requires daemon.manage for plugin RPCs. Tickets bind the confirmation to
 // one reviewed change. They never authorize a viewer or carry a Journal token.
-export function switches(home: string) {
+export function switches(home: string, signedCount = () => 0) {
   const steps = new Map<string, Step>()
   let starting = 0
   let closed = false
@@ -39,7 +39,7 @@ export function switches(home: string) {
       const current = backend(home)
       if (closed || current.scope !== scope) return expired
       if (input.action === "pair" || input.action === "local") {
-        if (steps.size + starting >= 16) return error("Too many setup requests. Try again later.")
+        if (steps.size + starting + signedCount() >= 16) return error("Too many setup requests. Try again later.")
         if (input.action === "local") {
           if (current.mode !== "connected") return expired
           return { state: "local", ...issue({ kind: "local", scope, expiresAt: Date.now() + 120000 }) }
@@ -119,5 +119,9 @@ export function switches(home: string) {
     clearInterval(timer)
     steps.clear()
   }
-  return { handle, close }
+  function size() {
+    sweep()
+    return steps.size + starting
+  }
+  return { handle, close, reset: () => steps.clear(), size }
 }

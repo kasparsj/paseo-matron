@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { watch as watchFiles } from "node:fs"
 import { join } from "node:path"
 import type { PluginServerContext } from "@getpaseo/plugin/server"
@@ -7,18 +8,18 @@ import { openDatabase } from "./server/database.ts"
 import { Journal } from "./server/journal.ts"
 import { observeTurn } from "./server/local.ts"
 import { notifications } from "./server/notifications.ts"
-import { switches } from "./server/switch.ts"
+import { signedSetup } from "./server/setup.ts"
 import { toolsFor } from "./server/tools.ts"
 import { viewers } from "./server/viewer.ts"
 import { dashboardRpc, operatorRpc } from "./shared/dashboard.ts"
-import { switchRpc } from "./shared/switch.ts"
-import { viewerRpc } from "./shared/viewer.ts"
+import { setupRpc, switchRpc } from "./shared/switch.ts"
+import { firstViewerRpc, viewerRpc } from "./shared/viewer.ts"
 
 function runtime(home: string, selected: ReturnType<typeof backend>) {
   const { scope } = selected
   if (selected.mode === "connected") {
-    const sessions = viewers(home, scope)
-    return { mode: selected.mode, scope, sessions, close: sessions.close }
+    const sessions = viewers(home, scope, selected.binding)
+    return { mode: selected.mode, scope, binding: selected.binding, sessions, close: sessions.close }
   }
   const journal = new Journal(openDatabase(home, scope))
   const watch = notifications(journal)
@@ -44,13 +45,27 @@ function runtime(home: string, selected: ReturnType<typeof backend>) {
 export default function contribute(server: PluginServerContext) {
   if (!process.env.PASEO_HOME) throw Error("Missing PASEO_HOME")
   const home = process.env.PASEO_HOME
-  const setup = switches(home)
+  const pluginInstance = randomUUID()
   let active = runtime(home, backend(home))
   let closed = false
+  const setup = signedSetup(home, pluginInstance, (first, key, expectedBinding) => {
+    const state = current()
+    if (state.mode !== "connected") throw Error("Matron backend changed")
+    state.sessions.reserve(first, key, expectedBinding)
+  })
   function current() {
     if (closed) throw Error("Matron plugin closed")
-    const selected = backend(home)
-    if (selected.scope !== active.scope) {
+    let selected
+    try {
+      selected = backend(home)
+    } catch (error) {
+      setup.reset()
+      if (active.mode === "connected") active.sessions.reset()
+      throw error
+    }
+    if (selected.scope !== active.scope || selected.mode !== active.mode ||
+        (selected.mode === "connected" && selected.binding !== active.binding)) {
+      setup.reset()
       const previous = active
       active = runtime(home, selected)
       void previous.close()
@@ -59,14 +74,29 @@ export default function contribute(server: PluginServerContext) {
   }
 
   server.handle(switchRpc, async input => {
-    const result = await setup.handle(input)
+    current()
+    const result = await setup.legacy(input)
     if (result.state === "changed") current()
     return result
   })
-  server.handle(viewerRpc, input => {
-    const state = current()
-    return state.mode === "connected" ? state.sessions.handle(input) : { state: "denied" as const }
+  server.handle(setupRpc, async (input, context) => {
+    try {
+      if (current().mode !== "standalone") return { state: "error", reason: "denied" } as const
+      const result = await setup.handle(input, context)
+      if (result.state === "error") current()
+      return result
+    } catch {
+      return { state: "error", reason: "denied" } as const
+    }
   })
+  function connected() {
+    try {
+      const state = current()
+      if (state.mode === "connected") return state.sessions
+    } catch { /* Invalid selections deny viewer access. */ }
+  }
+  server.handle(firstViewerRpc, (input, context) => connected()?.first(input, context) ?? { state: "denied" as const })
+  server.handle(viewerRpc, input => connected()?.handle(input) ?? { state: "denied" as const })
   server.handle(dashboardRpc, ({ scopeOnly, scope }, { paseo }) => {
     const state = current()
     if (state.mode === "connected")

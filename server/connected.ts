@@ -127,6 +127,7 @@ export async function connect(
 export async function commitConnection(home: string, expected: string, verified: Source, token: string,
   valid: () => boolean = () => true) {
   if (await identity({ ...verified, token }) !== verified.accountId) throw Error("Journal account mismatch")
+  if (!valid()) throw Error("Confirmation expired")
   const next = { ...verified, mode: "connected" as const, scope: randomUUID(), token }
   const db = openDatabase(home, expected)
   try {
@@ -158,14 +159,16 @@ export async function readConnected(home: string, kind: NativeView["kind"], id?:
 }
 
 export async function readDevice(home: string, c: Source & { token: string, scope: string },
-  kind: NativeView["kind"], id?: string) {
+  kind: NativeView["kind"], id?: string, valid: (selected: Connection) => boolean = () => true) {
   let path
   if (kind === "projects" && id === undefined) path = "/projects"
   else if (kind === "project" && projectId.safeParse(id).success) path = "/projects/" + id
   else if (kind === "mission" && missionId.safeParse(id).success) path = "/missions/" + id
   else throw Error("Expected projects, project pj_ID or mission ms_ID")
   const current = () => {
-    if (backend(home).scope !== c.scope) throw Error("Matron backend changed")
+    const selected = backend(home)
+    if (selected.mode !== "connected" || selected.scope !== c.scope || !valid(selected))
+      throw Error("Matron backend changed")
   }
   if (await identity(c) !== c.accountId) throw Error("Journal account mismatch")
   current()

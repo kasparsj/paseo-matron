@@ -4,7 +4,7 @@ Track projects and missions across workspaces. Open Matron in the sidebar to see
 
 Local mode keeps a SQLite Journal on the host. An operator selects a coordinator. That agent can record manual assignments, review results and blockers. A replacement can read the same records.
 
-To read an existing Matron Journal, select Connect remote Journal in Matron or plugin settings. This changes the whole host. Approve the host in Matron, verify its account and device, then authorize the dashboard separately. Both devices have write permission in Matron. The plugin reads tracker data only. Revoke unused devices in Matron. Switching back restores local records.
+To read an existing Matron Journal, select Connect remote Journal in Matron or plugin settings. This changes the whole host. Approve the host in Matron and verify its account and device. The connecting client can use the same approval to open its first dashboard within 15 minutes. Dashboard access requires Web Crypto. Other clients and existing connections need separate approval. Dashboard access stays in memory across navigation with no fixed timeout. Sign out to lock it. Reloading Paseo or restarting the daemon also ends access. Each paired device has write permission in Matron. The plugin reads tracker data only. Revoke unused devices in Matron. Switching back restores local records.
 
 The trial used Paseo 0.19.2 and Node 22.22.0 with built-in SQLite. Use an absolute daemon home, a writable data directory and one authority. See the project README for local setup.
 
