@@ -42,6 +42,7 @@ async function setup(t, surface, offset) {
   clients.push(browser)
   const logs = []
   let writes = 0
+  const logout = Promise.withResolvers()
   async function profile() {
     // browser.newPage creates a fresh browser context with independent storage.
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, colorScheme: "dark" })
@@ -49,6 +50,7 @@ async function setup(t, surface, offset) {
     page.on("console", event => logs.push(event.text()))
     page.on("pageerror", error => logs.push(error.message))
     page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
+      if (String(payload).includes('"action":"logout"')) logout.resolve()
       if (/workspace\.metadata\.update\.request|agent\.create\.request|create_agent_request/.test(String(payload))) writes++
     }))
     await page.goto("http://" + listen)
@@ -94,7 +96,7 @@ async function setup(t, surface, offset) {
   assert.equal((await devices()).length, original.length + 1)
   assert.equal((await devices(f.bob)).length, 2)
   assert.deepEqual(f.counts(), before)
-  return { ...auditTrail, ...daemon, a, b, f, logs, original, host, hostCode, before, local, sqlite, writes: () => writes }
+  return { ...auditTrail, ...daemon, a, b, f, logs, original, host, hostCode, before, local, sqlite, logout: logout.promise, writes: () => writes }
 }
 
 async function trial(t, surface, offset) {
@@ -108,7 +110,7 @@ async function trial(t, surface, offset) {
   await button(a, "Refresh").click()
   await a.getByText("No pending questions.").waitFor()
   assert.equal(await a.getByText(/Which edition/).count(), 0)
-  if (surface === "settings") {
+  if (surface === "dashboard") {
     const { env, paseo } = fixture
     const path = env.HOME + "/copied"
     mkdirSync(path)
@@ -118,6 +120,8 @@ async function trial(t, surface, offset) {
     await a.keyboard.press("Control+k")
     await a.getByText("Open Matron for this workspace", { exact: true }).click()
     await a.getByText(/ · copied · Trial Copy /).waitFor()
+    await project(a).click()
+    await a.getByText("No pending questions.").waitFor()
     await b.goto(a.url())
     await locked(b).waitFor()
   }
@@ -125,7 +129,7 @@ async function trial(t, surface, offset) {
   const viewerCode = await code(b).innerText()
   await f.alice.approve(viewerCode)
   await project(b).waitFor()
-  if (surface === "settings") {
+  if (surface === "dashboard") {
     const copiedView = await globalView(b)
     await close(b)
     await button(b, "Matron").click()
@@ -177,7 +181,7 @@ async function trial(t, surface, offset) {
 
 test("workspace command keeps one signed dashboard and forgets context on every exit", async t => {
   const { a, b, f, logs, original, host, hostCode, before, devices, pairs, reads, redacted, paseo, env,
-    clients, listen, info, file, traffic, local, sqlite, writes } = await setup(t, "dashboard", 0)
+    clients, listen, info, file, traffic, local, sqlite, logout, writes } = await setup(t, "dashboard", 0)
   const client = createHostClient(listen, {
     clientId: crypto.randomUUID(), clientType: "cli", reconnect: { enabled: false },
     localCredential: () => file("local-credential"),
@@ -284,6 +288,7 @@ test("workspace command keeps one signed dashboard and forgets context on every 
   try {
     await button(a, "Sign out").click()
     await locked(a).waitFor()
+    await Promise.race([logout, a.waitForTimeout(3000).then(() => assert.fail("Logout waited for the project read"))])
   } finally { release() }
   assert.equal(await a.getByText(/Which edition/).count(), 0)
   assert.equal(await context(a).count(), 0)

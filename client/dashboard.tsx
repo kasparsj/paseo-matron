@@ -410,13 +410,12 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
     inFlight.current = false
     if (!current) return
     approval.invalidate(current)
-    void (async () => {
-      await current.reading
-      if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) return
-      const seq = ++current.seq
-      const signature = await current.viewer.sign(scope, current.id, seq, "logout")
-      await request({ action: "logout", scope, session: current.id, seq, signature })
-    })().catch(() => {})
+    if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) return
+    // Logout can invalidate a read that is still waiting on Journal.
+    const seq = ++current.seq
+    void current.viewer.sign(scope, current.id, seq, "logout")
+      .then(signature => request({ action: "logout", scope, session: current.id, seq, signature }))
+      .catch(() => {})
   }, [approval, scope, request])
 
   const clear = useCallback((message?: string) => {
