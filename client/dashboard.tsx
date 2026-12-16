@@ -36,6 +36,16 @@ const answers = { approved: "Approved", denied: "Denied", revoked: "Revoked" }
 const answerTones: Record<keyof typeof answers, Tone> = {
   approved: "success", denied: "failure", revoked: "failure",
 }
+const pullRequestStates = {
+  open: "Open", closed: "Closed without merge", merged: "Merge verified", unknown: "Unknown",
+}
+const creationStates = {
+  pending: "Pending", bound: "Bound", uncertain: "Uncertain", failed: "Failed",
+}
+const deliveryStates = {
+  pending: "Pending", received: "Received", uncertain: "Uncertain", failed: "Failed",
+}
+const turnOutcomes = { completed: "Completed", canceled: "Canceled", failed: "Failed" }
 
 function needsAttention(mission: Mission) {
   return mission.questions.length > 0 || mission.needsMergeDecision || mission.needsLaunchDecision
@@ -116,46 +126,101 @@ function AgentAddress({
   )
 }
 
-function Decisions({ mission, styles }: { mission: Mission; styles: Styles }) {
-  const latest = new Map<string, Mission["decisions"][number]>()
-  for (const decision of mission.decisions) {
-    const scope = decision.scope
-    if (decision.revision !== mission.planRevision) continue
-    if (scope.kind === "merge") {
-      const pr = mission.pr
-      if (pr && scope.pr.repository === pr.repository && scope.pr.number === pr.number
-        && scope.pr.head === pr.head && scope.pr.base === pr.base) latest.set("Merge approval", decision)
-    } else {
-      const target = mission.target
-      if (scope.target.serverId === target.serverId && scope.target.workspaceId === target.workspaceId
-        && scope.target.runtime === target.runtime && scope.target.task === target.task) {
-        latest.set(scope.role === "worker" ? "Worker launch approval" : "Reviewer launch approval", decision)
-      }
-    }
-  }
-
+function DecisionStatus({ label, decision, styles }: {
+  label: string
+  decision?: Mission["decisions"][number]
+  styles: Styles
+}) {
   return (
-    <Group label="Decisions" styles={styles}>
-      {mission.pr && !latest.has("Merge approval") && (
-        <Text style={[styles.tone, styles.warning]}>Merge approval pending</Text>
-      )}
-      {mission.launchRequired && !latest.has("Worker launch approval") && (
-        <Text style={[styles.tone, styles.warning]}>Worker launch approval pending</Text>
-      )}
-      {Array.from(latest, ([label, decision]) => (
-        <View key={label} style={styles.group}>
-          <View style={styles.row}>
-            <Text style={styles.copy}>{label}</Text>
-            <Text style={[styles.tone, styles[answerTones[decision.answer]]]}>{answers[decision.answer]}</Text>
-          </View>
-          <Text style={styles.description}>{decision.source === "fixture" ? "Fixture" : "Operator"} decision · {formatTime(decision.time)}</Text>
-        </View>
-      ))}
-      {mission.pr && (
-        <Text style={styles.description}>
-          {mission.pr.repository} #{mission.pr.number} into {mission.pr.base}
-          {mission.mergeVerified ? " · Merge verified" : " · Awaiting verified merge"}
+    <View style={styles.group}>
+      <View style={styles.row}>
+        <Text style={styles.copy}>{label}</Text>
+        <Text style={[styles.tone, styles[decision ? answerTones[decision.answer] : "muted"]]}>
+          {decision ? answers[decision.answer] : "No operator decision"}
         </Text>
+      </View>
+      {decision && <Text style={styles.description}>Operator decision · {formatTime(decision.time)}</Text>}
+    </View>
+  )
+}
+
+function LaunchScope({ mission, styles }: { mission: Mission; styles: Styles }) {
+  const { target } = mission
+  function latest(role: "worker" | "reviewer") {
+    return mission.decisions.findLast(decision => {
+      const { scope } = decision
+      return decision.source === "operator" && decision.revision === mission.planRevision
+        && scope.kind === "launch" && scope.role === role
+        && scope.target.serverId === target.serverId && scope.target.workspaceId === target.workspaceId
+        && scope.target.runtime === target.runtime && scope.target.task === target.task
+    })
+  }
+  const reviewer = latest("reviewer")
+  return (
+    <Group label="Launch scope" styles={styles}>
+      <Text selectable style={styles.copy}>{target.task}</Text>
+      <Text selectable style={styles.description}>Runtime {target.runtime}</Text>
+      <Text selectable style={styles.description}>Host {target.serverId}</Text>
+      <Text selectable style={styles.description}>Workspace {target.workspaceId}</Text>
+      <DecisionStatus label="Worker launch approval" decision={latest("worker")} styles={styles} />
+      {(mission.reviewRequired || mission.reviewer || reviewer) && (
+        <DecisionStatus label="Reviewer launch approval" decision={reviewer} styles={styles} />
+      )}
+    </Group>
+  )
+}
+
+function PullRequestStatus({ mission, styles }: { mission: Mission; styles: Styles }) {
+  const pr = mission.pr
+  if (!pr) return null
+  const matches = (scope: NonNullable<Mission["pr"]>) =>
+    scope.repository === pr.repository && scope.number === pr.number
+    && scope.head === pr.head && scope.base === pr.base
+  const decision = mission.decisions.findLast(decision => decision.source === "operator"
+    && decision.revision === mission.planRevision && decision.scope.kind === "merge" && matches(decision.scope.pr))
+  const last = mission.observations.at(-1)
+  const observation = last?.source === "github" && matches(last.pr) ? last : undefined
+  return (
+    <Group label="Pull request" styles={styles}>
+      <Text selectable style={styles.copy}>{pr.repository} #{pr.number} into {pr.base}</Text>
+      <Text selectable style={styles.description}>Expected head {pr.head}</Text>
+      <DecisionStatus label="Merge approval" decision={decision} styles={styles} />
+      {mission.checkingPr ? (
+        <Text style={[styles.tone, styles.warning]}>Checking GitHub</Text>
+      ) : observation ? (
+        <>
+          <Text style={styles.copy}>GitHub · {pullRequestStates[observation.state]}</Text>
+          <Text style={styles.description}>Checked {formatTime(observation.time)}</Text>
+          {observation.mergeCommit && (
+            <Text selectable style={styles.description}>Merge commit {observation.mergeCommit}</Text>
+          )}
+        </>
+      ) : <Text style={styles.description}>No GitHub check recorded for this scope</Text>}
+      <Text style={styles.description}>{mission.mergeVerified ? "Approved merge verified" : "Approved merge still required"}</Text>
+    </Group>
+  )
+}
+
+function DispatchStatus({ mission, styles }: { mission: Mission; styles: Styles }) {
+  const attempt = mission.attempts.findLast(value => value.dispatch)
+  const dispatch = attempt?.dispatch
+  if (!attempt || !dispatch) return null
+  const uncertain = attempt.creation === "uncertain" || attempt.delivery === "uncertain"
+  return (
+    <Group label="Last managed attempt" styles={styles}>
+      <Text selectable style={styles.description}>Attempt {attempt.id} · Plan revision {attempt.planRevision}</Text>
+      <Text selectable style={styles.description}>
+        {attempt.agentId ? "Bound worker " + attempt.agentId : "Expected worker " + dispatch.expectedAgentId}
+      </Text>
+      <Text style={styles.copy}>Creation · {creationStates[attempt.creation]}</Text>
+      <Text style={styles.copy}>Opening task · {deliveryStates[attempt.delivery]}</Text>
+      {dispatch.accepted && <Text style={styles.description}>Paseo acknowledged the send</Text>}
+      {dispatch.messageId && <Text selectable style={styles.description}>Message {dispatch.messageId}</Text>}
+      <Text style={styles.copy}>Turn outcome · {dispatch.outcome ? turnOutcomes[dispatch.outcome] : "Not observed"}</Text>
+      {dispatch.turnId && <Text selectable style={styles.description}>Turn {dispatch.turnId}</Text>}
+      {dispatch.waiting && <Text style={[styles.tone, styles.warning]}>{dispatch.waiting}</Text>}
+      {uncertain && (
+        <Text style={[styles.tone, styles.warning]}>Inspect the saved attempt with the operator CLI before taking further action.</Text>
       )}
     </Group>
   )
@@ -169,6 +234,12 @@ function MissionCard({ mission, navigation, styles }: { mission: Mission; naviga
         <View style={styles.pill}>
           <Text style={[styles.tone, styles[tones[mission.status]]]}>{labels[mission.status]}</Text>
         </View>
+      </View>
+      <View style={styles.group}>
+        <Text selectable style={styles.description}>
+          Mission #{mission.num} · Plan revision {mission.planRevision} · Mission revision {mission.revision}
+        </Text>
+        <Text selectable style={styles.description}>{mission.id}</Text>
       </View>
       <View style={styles.columns}>
         <View style={styles.column}>
@@ -187,14 +258,13 @@ function MissionCard({ mission, navigation, styles }: { mission: Mission; naviga
               {mission.questions.map((question, index) => <Text key={index} style={styles.copy}>{question}</Text>)}
             </Group>
           )}
-          {mission.pr || mission.launchRequired || mission.decisions.length > 0 ? (
-            <Decisions mission={mission} styles={styles} />
-          ) : null}
+          <LaunchScope mission={mission} styles={styles} />
+          <PullRequestStatus mission={mission} styles={styles} />
         </View>
         <View style={styles.column}>
           <Group label="Worker" styles={styles}>
             {mission.owner ? <AgentAddress address={mission.owner} navigation={navigation} styles={styles} /> : (
-              <Text style={styles.description}>Unassigned · {mission.target.serverId} / {mission.target.workspaceId}</Text>
+              <Text style={styles.description}>Unassigned</Text>
             )}
           </Group>
           {(mission.reviewer || mission.reviewRequired) && (
@@ -204,6 +274,7 @@ function MissionCard({ mission, navigation, styles }: { mission: Mission; naviga
               )}
             </Group>
           )}
+          <DispatchStatus mission={mission} styles={styles} />
           <Group label="Acceptance checks" styles={styles}>
             {mission.checks.map(check => (
               <View key={check.key} style={styles.row}>
@@ -323,6 +394,15 @@ export function DashboardScreen({ host, layout, navigation, theme }: PluginScree
       {query.data && visible.length === 0 && (
         <View style={styles.statusBox}>
           <Text style={styles.copy}>{projects.length ? "No missions match this view." : "No projects recorded yet."}</Text>
+        </View>
+      )}
+      {visible.length > 0 && (
+        <View style={styles.statusBox}>
+          <Text style={styles.sectionTitle}>Operator actions</Text>
+          <Text style={styles.description}>
+            Run the Matron operator CLI (server/operator.ts) on the selected daemon host. Review the current mission before
+            recording a decision or starting a worker. Use recheck to refresh a pull request.
+          </Text>
         </View>
       )}
       {visible.map(project => (

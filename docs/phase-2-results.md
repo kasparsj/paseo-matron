@@ -2,7 +2,7 @@
 
 16 December 2026 · [Workflow](implementation-workflow.md#phase-2--bridge-and-automatic-continuation) · [Public source checks](upstream-bridge.md#phase-2-checks-before-dispatch)
 
-**Keep real launches and merges manual.** The server can dispatch through an explicitly supplied transport. The installed plugin does not construct a dispatcher, start workers, subscribe to PRs or accept approval writes. It observes turns for existing managed assignments. This implementation passed with a scripted provider. The [independent verifier](phase-2-dispatch-results.md) qualified the local Ubuntu Codex transport for one opening send. That run used a separate plugin and simulated decisions. The integrated controller has no verified human approval channel.
+**Phase 2 baseline.** The server could dispatch through an explicitly supplied transport. At this stage the installed plugin only observed existing managed turns. [Phase 2.5](phase-2.5-results.md) subsequently added operator decisions, explicit local dispatch and PR subscriptions. This implementation passed with a scripted provider. The [independent verifier](phase-2-dispatch-results.md) qualified the local Ubuntu Codex transport for one opening send. That run used a separate plugin and simulated decisions. The integrated controller has no verified human approval channel.
 
 | Route | Create and recover | Confirm delivery and observe |
 | --- | --- | --- |

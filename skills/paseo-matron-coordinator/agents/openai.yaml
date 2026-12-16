@@ -1,0 +1,3 @@
+interface:
+  display_name: "Paseo Matron Coordinator"
+  short_description: "Coordinate and review Paseo missions across chats"

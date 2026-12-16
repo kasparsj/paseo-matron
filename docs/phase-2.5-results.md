@@ -1,0 +1,56 @@
+# Phase 2.5 integration results
+
+16 December 2026 · [Operator commands](../README.md#review-decisions-and-dispatch-locally) · [Phase 2 controller](phase-2-results.md) · [Independent transport trial](phase-2-dispatch-results.md)
+
+**The Ubuntu integration trial passed with simulated operator input and scripted model replies.** Three workers received one opening input each. Codex recorded three task starts. Denial and revocation prevented unauthorized starts. No scheduler, event, agent tool or decision launches a worker on its own. No code performs a merge. Unattended operation remains off.
+
+## Who can act
+
+Paseo 0.19.2 supplies a daemon SDK client to a [plugin RPC handler](https://paseo.sh/docs/plugins/reference.md). Its handler context has no independently verified human identity. The screen only reads Journal. The six agent tools are unchanged.
+
+- The [operator CLI](../server/operator.ts) runs outside the plugin bundle. It checks private, operator-owned directories and the local server ID. It displays the project and current mission including ID, plan and mission revisions, exact task, route, PR, prior decisions and attempt state. It escapes terminal controls. Decisions and potential sends require a typed challenge on a terminal. Abandoning the prompt records nothing.
+- Trust rests on control of the local account, daemon, code, Journal and terminal. A same-account program can answer a terminal prompt or write SQLite. Use an account and filesystem boundary that excludes model-controlled shells and other untrusted processes. Without that separation keep real decisions and starts outside this path. The trial used a pseudo-terminal to simulate the operator on disposable tasks. It did not establish the presence of a human or isolation from hostile code running as the same user.
+- The [decision write](../server/dispatch.ts) checks coordinator ownership, mission ID, both revisions and exact scope in the same SQLite transaction. Launch scope includes role, host, workspace, runtime and task. Merge scope includes repository, PR number, expected head and base. A decision is for a plan revision. A later denial or revocation blocks future steps in that scope. A previously committed send can still arrive. Operator changes appear in project history. Fixture rows never authorize a real action.
+- A separate [single-use grant](../server/actions.ts) binds dispatch, resume or inspection to the reviewed snapshot. SQLite stores only the random token's SHA-256 digest, the review digest, action, mission number and expiry. The token has 256 random bits and expires after 30 seconds. The CLI checks local daemon identity and version before forwarding it. The handler consumes the grant atomically before doing work. A lost RPC reply cannot replay it. The RPC accepts no target, role, task, consent, PR fact or action from the caller.
+- The CLI restricts the connection to Ubuntu, a local socket or explicit IPv4 loopback, Paseo 0.19.2 and the default plugin ID. The handler checks local server identity and `codex/gpt-6-luna`. The adapter requests `auto` and verifies the worker's identity, workspace, directory, provider, model, mode and history. Managed workers always need approval even if manual launch does not. Reviewers, MCP, other hosts and other runtimes remain manual.
+- Dispatch records intent before each external write. Reconciliation reads only the expected worker. Resume can continue an unsent attempt, but cannot repeat a recorded send. A missing, incomplete or contradictory history leaves delivery unresolved. A completed turn still requires a report and verification. Inspect the saved state after any CLI error or lost reply.
+
+## PR signals and explicit recheck
+
+The installed [watcher](../server/notifications.ts) starts once on the first dashboard request, agent open or successful operator RPC. It releases both subscriptions on cleanup. The 0.19.2 SDK exposes checkout status through `observeEvents(["checkout_status_update"])` and workspace snapshots and updates through `workspaces.list({ subscribe: {} })`. It has no plugin hook for an arbitrary repository's PR and no guarantee of replay after downtime. See the [hooks](https://paseo.sh/docs/plugins/hooks.md) and [SDK events](https://paseo.sh/docs/sdk/events.md).
+
+A matching GitHub PR URL can prompt a fresh read for a mission with current merge approval. The reader uses only Journal scope and a fixed GitHub API origin. The event cannot supply the merge result. The old result becomes ineligible before I/O, and an older reply cannot overwrite a newer check. Equal observations update the check time without adding another fact. Use `recheck` before approval or when a signal is missing, the watcher fails, or the plugin restarts. Managed dispatch rechecks PR prerequisites before worker creation and again before sending. None of these reads starts work.
+
+An anonymous GET of [Matron Bridge PR 225](https://github.com/Matronhq/matron-bridge/pull/225) with API `2022-11-28` matched head `e99ff6cc3ae10f3e941923b856cd8a8beabfb938`, base `master` and merge commit `67b6d30ae9f9579e803dbca86a9ef9d4f4221cf3`. Rechecking after reload refreshed the timestamp. A different expected head returned unknown. The merge gate stayed closed because no approval was granted for this real PR. The SDK subscriptions loaded in the installed plugin. Matching PR event payloads were simulated in tests. No live PR was changed to produce a notification.
+
+## Ubuntu trial
+
+Started from clean `main` at `600959fc46f3c9c4f36dcc93de09f9f4f31c3632`. Ubuntu 24.04.4, Node 22.22.0, Paseo CLI, daemon and SDK 0.19.2, Codex CLI 0.177.4. The disposable daemon used a unique loopback listener with relay off, plugins enabled from initialization and zero remote registrations. It shared no home, workspace or credential file with an active daemon.
+
+| Case | What was observed |
+| --- | --- |
+| Deny, then dispatch. Separately approve, revoke and dispatch | Both launches refused. Zero attempts, workers or inputs for these two missions. |
+| First installed dispatch | One promptless worker, one exact input, one matching echo and a completed turn hook. The mission stayed active. |
+| Drop creation reply | A separate driver wrapped the real SDK adapter and threw after the write. Journal showed uncertain creation. The installed recover action found one unused worker with zero rows. |
+| Revoke after binding and try resume | The same worker remained idle with an empty timeline. After a new simulated approval the driver dropped the send reply. The hook verified the message and recorded completion. |
+| Restart and reload | The first temporary daemon process exited with status 143. The identity guard stopped the reload while it was down. Restarting only that home restored the same server ID. Reload reported running. Recover and resume preserved both worker IDs and both inputs. |
+| Post-reload dispatch, recover and resume | One additional worker and one additional opening message. An independent SDK client verified both message IDs, exact task and turn for each worker. The dashboard RPC matched Journal. Guessed tokens and extra consent fields failed. |
+| Chromium | Wide light at 1440 × 960 showed two columns. Compact dark at 390 × 844 stacked them. The screen showed scoped decisions, PR evidence, changed head, delivery and outcome. Blocked filtering and refresh passed. Disconnecting only the browser retained stale data and disabled refresh. |
+
+The browser used the installed public 0.19.2 web assets served by browser interception and a real fixture WebSocket. The hosted app probe hit Chromium local-network restrictions. The passing run used a fresh profile with local-network checks disabled and requests restricted to the fixture. No native client was tested.
+
+The isolated Codex home reported `Not logged in`. The real built-in provider ran Codex app-server with a loopback Responses fixture returning only the requested marker. Independent counts were three distinct workers, three user inputs, three local Responses requests and three Codex session `task_started` events. Two workers used installed dispatch directly. The third used the separate lost-reply driver and installed recovery. No authenticated model inference, uncontrolled network failure or live human consent was verified in this run.
+
+## Checks and repeat procedure
+
+1. Run `npm run typecheck` and `npm test`. All 64 tests passed together before integration review. The [operator tests](../tests/operator.test.mjs) cover stale decisions, authority, grant expiry and replay, unqualified routes, duplicate events, changed heads, reload and lost replies. The initial full run found an integration mock that assumed a single RPC. It now checks both handlers, refusal of a forged grant and exactly six agent tools. The client audit matched three TypeScript generic types only.
+2. Follow the [isolated Ubuntu setup](dispatch-results.md#how-to-repeat-the-ubuntu-run) with a fresh private home, empty workspace, clean environment and fresh Codex home. Use a unique explicit loopback port for the browser trial. Check `paseo daemon status --home "$TRIAL_HOME" --json`, server ID, listener, PID and root switch. Use `paseo --host "$endpoint" workspace create --isolation local --path "$empty" --json`. Keep the model endpoint local for scripted trials.
+3. Typecheck before `paseo plugin install --home "$TRIAL_HOME" "$PWD"` or `paseo plugin reload --home "$TRIAL_HOME" paseo-matron`. Verify `paseo plugin ls --home "$TRIAL_HOME" paseo-matron` and inspect `paseo plugin logs --home "$TRIAL_HOME" paseo-matron`. This trial used a simulated coordinator binding and eight harmless fixture missions, including two public PR read controls.
+4. Run the [operator commands](../README.md#review-decisions-and-dispatch-locally) against the test home. For lost replies use the [Phase 2 wrapper](phase-2-results.md#disposable-ubuntu-run) outside the checkout. Compare Journal with canonical SDK timelines, distinct agent IDs, provider requests and Codex session starts. Check both dashboard layouts, then disconnect only the disposable browser.
+5. Keep Mac manual. No independently verifiable disposable Mac registration, workspace, model login or observer was available. No remote request, host registration change, merge, external message or publication was performed. Before widening automation, repeat with an isolated human operator, an authenticated disposable model home and a real matching PR notification on the intended route.
+
+## Integration review with Phase 3
+
+The combined suite passed typecheck and all 67 tests after review. A delayed dispatch now stops if decisions change before creation or send, even after reapproval. A fresh operator action can resume the same eligible attempt. An older recovery read cannot overwrite newer delivery evidence. The [Coordinator tests](../tests/coordinator.test.mjs) check separate worker and reviewer decisions. See the [manual scenario and remaining gaps](phase-3-results.md).
+
+A fresh Ubuntu 0.19.2 daemon with a private socket and relay disabled loaded and reloaded the integrated plugin. The plugin reported running, the dashboard returned an empty project list and the operator RPC refused an invalid grant. This smoke check started no agents and did not repeat the earlier scripted model or browser trial.

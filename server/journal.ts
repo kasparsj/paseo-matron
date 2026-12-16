@@ -34,6 +34,8 @@ export class Journal {
       CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects(num),
         mission INTEGER REFERENCES missions(num), actor TEXT NOT NULL, request TEXT NOT NULL, summary TEXT NOT NULL,
         time TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+      CREATE TABLE IF NOT EXISTS operator_grants (
+        digest TEXT PRIMARY KEY, mission INTEGER NOT NULL, snapshot TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS receipts (actor TEXT, request TEXT, payload TEXT NOT NULL, result TEXT NOT NULL,
         PRIMARY KEY(actor,request));
     `)
@@ -203,7 +205,7 @@ export class Journal {
   }
 
   // Server-only transitions. Read and check current state under the same lock as the write.
-  transition<T>(num: number, action: string, run: (mission: Mission, all: Mission[]) => T): T {
+  transition<T>(num: number, action: string, run: (mission: Mission, all: Mission[]) => T, actor = "bridge"): T {
     return transaction(this.db, () => {
       const row = this.db.prepare("SELECT project FROM missions WHERE num=?").get(num)
       if (!row) throw Error("Unknown mission")
@@ -214,7 +216,7 @@ export class Journal {
       if (before !== json(m)) {
         m.revision++
         this.db.prepare("UPDATE missions SET body=? WHERE num=?").run(json(record.parse(m)), num)
-        this.note(this.header(m.project), "bridge", randomUUID(), action, num)
+        this.note(this.header(m.project), actor, randomUUID(), action, num)
       }
       return result
     })

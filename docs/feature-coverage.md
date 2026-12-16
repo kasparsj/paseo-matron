@@ -12,7 +12,7 @@ This is a scope assessment of the [three-phase roadmap](ROADMAP.md) on 16 Decemb
 | Restart or replace the coordinator | Reconstruct the plan and next actions from durable records | Reconcile unanswered attempts, persist preferences by scope and resume follow-up. Uncertain delivery can still require a human |
 | Get a progress report | Inspect the dashboard and request a manual summary | Linked briefings and bounded checks for stalled work |
 
-For the library and migration example, the MVP can show why migration is blocked and who owns the next step. A person or coordinator still has to check the merge and start the worker. The later target is to resume eligible work after verification. A trusted approval path and reliable worker delivery are prerequisites for unattended actions.
+For the library and migration example, the MVP can show why migration is blocked and who owns the next step. The [operator path](phase-2.5-results.md) checks public PRs and requires an explicit local worker start. Other routes remain manual. The later target is to resume eligible work after verification. A trusted approval path and reliable worker delivery are prerequisites for unattended actions.
 
 ## Comparison with all 12 Matron Coordinator procedures
 
@@ -39,7 +39,7 @@ I classified the primary outcome of each procedure (`matron-bridge-private/coord
 - **Matron service and apps.** No import or synchronization of existing Matron projects, accounts, histories or approvals. No separate mobile or web client, Matron push delivery, voice, file viewer, transcript archive or full-text Journal search.
 - **Collaboration.** No contacts, sharing grants, cross-user rooms, federated Journals, repository visibility grants or agent file-transfer consent.
 - **Security and machine management.** No Matron device pairing, signed step-up approval keys, panic lock, account lockdown, protected-box policy, wake-on-LAN or fleet administration. A recorded decision does not confer any of those protections. Keep privileged actions manual until their authorization is verified.
-- **Memory and integrations.** Scoped coordinator preferences are planned. A general memory service, external integration inbox and Matron's verified message citation API are outside scope.
+- **Memory and integrations.** The [Coordinator skill](phase-3-results.md) snapshots local preferences by scope at intake. A general memory service, external integration inbox and Matron's verified message citation API are outside scope.
 
 Paseo continues to provide conversations, providers, workspaces, worktrees, agent messaging and runtime permission prompts. The plugin will link these to work records. Native availability can vary by host. The plugin does not promise to reproduce Matron's behavior on those surfaces.
 

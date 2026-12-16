@@ -70,11 +70,11 @@ test("entry matches the daemon identity and exposes a read-only dashboard", asyn
   process.env.PASEO_HOME = home
   try {
     const { default: contribute } = await import("../index.server.ts")
-    let open, read
+    let open
+    const handlers = new Map()
     const close = contribute({
       handle(rpc, handler) {
-        assert.equal(rpc.name, "dashboard")
-        read = handler
+        handlers.set(rpc.name, handler)
       },
       addHook(name, handler) {
         if (name === "agent.turn.after") return
@@ -84,11 +84,18 @@ test("entry matches the daemon identity and exposes a read-only dashboard", asyn
     })
     t.after(close)
     const request = { ...owner, purpose: "interactive", background: false, tools: [] }
-    const context = (serverId) => ({ paseo: { hosts: { list: async () => ({ self: { serverId } }) } } })
+    const subscription = { ready: Promise.resolve(), subscribe() {}, async release() {} }
+    const context = (serverId) => ({ paseo: {
+      hosts: { list: async () => ({ self: { serverId } }) },
+      observeEvents: () => subscription,
+      workspaces: { list: async () => ({ subscription }) },
+    } })
     assert.equal(await open({ request }, context("wrong")), undefined)
     const bound = await open({ request }, context("ubuntu"))
     assert.equal(bound.tools.length, 6)
-    assert.deepEqual(read({}), { projects: [] })
+    assert.deepEqual([...handlers.keys()].sort(), ["dashboard", "operator.execute"])
+    assert.deepEqual(handlers.get("dashboard")({}, context("ubuntu")), { projects: [] })
+    await assert.rejects(handlers.get("operator.execute")({ token: "0".repeat(64) }, context("ubuntu")), /grant/)
   } finally {
     if (previous === undefined) delete process.env.PASEO_HOME
     else process.env.PASEO_HOME = previous

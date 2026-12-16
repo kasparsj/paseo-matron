@@ -29,17 +29,19 @@ export function decide(
   num: number,
   input: { missionId: string; revision: number; scope: Scope; answer: "approved" | "denied" | "revoked" },
   expectedRevision: number,
+  owner?: Coordinator,
 ) {
   if ("source" in input || "time" in input) throw Error("Unexpected decision provenance")
   const { missionId, ...answer } = input
   const d = decision.parse({ ...answer, source: "operator", time: new Date().toISOString() })
   journal.transition(num, d.scope.kind + " " + d.answer, m => {
+    if (owner) journal.authorize(owner)
     if (m.id !== missionId || m.revision !== expectedRevision || m.planRevision !== d.revision)
       throw Error("Stale decision")
     if (d.scope.kind === "launch" ? !same(m.target, d.scope.target) : !same(m.pr, d.scope.pr))
       throw Error("Wrong decision scope")
     m.decisions.push(d)
-  })
+  }, "operator")
 }
 
 // Notifications can name a mission but never supply PR facts. Invalidate the old
@@ -57,6 +59,7 @@ export async function refreshPullRequest(journal: Journal, num: number, request 
     delete m.checkingPr
     const last = m.observations.at(-1)
     if (!last || !same({ ...last, time: fact.time }, fact)) m.observations.push(fact)
+    else last.time = fact.time
     return fact.verified
   })
 }
@@ -73,8 +76,21 @@ function managed(m: Mission, id: string) {
   return { a, state: a.dispatch }
 }
 
-export function observe(journal: Journal, num: number, id: string, worker: Worker | null, event?: Turn) {
+function mergeParents(m: Mission, all: Mission[]) {
+  return m.depends_on.filter(d => d.gate === "pr_merged")
+    .map(d => all.find(p => p.key === d.outcome)!)
+}
+
+// Decisions are append-only. A later approval must not revive an earlier action.
+function decisionVersions(m: Mission, all: Mission[]) {
+  return [m, ...mergeParents(m, all)].map(mission => mission.decisions.length)
+}
+
+export function observe(
+  journal: Journal, num: number, id: string, worker: Worker | null, event?: Turn, revision?: number,
+) {
   return journal.transition(num, "Reconciled worker " + id, m => {
+    if (!event && revision !== undefined && m.revision !== revision) return false
     const { a, state } = managed(m, id)
     if (a.report || state.outcome || a.creation === "pending") return false
     if (!worker || !worker.complete || !matches(a.target, worker) || worker.agentId !== state.expectedAgentId) {
@@ -106,8 +122,7 @@ export function observe(journal: Journal, num: number, id: string, worker: Worke
   })
 }
 
-// Construct only for an independently qualified route. There is deliberately
-// no default transport and no automatic route in the installed plugin.
+// Construct only for an independently qualified route.
 export class Dispatch {
   readonly journal: Journal
   readonly route: Transport
@@ -135,19 +150,20 @@ export class Dispatch {
     const expected = this.journal.transition(num, "Inspect worker", m => {
       const { a, state } = managed(m, id)
       if (!matches(a.target, this.route)) throw Error("Wrong route")
-      if (!a.report && !state.outcome && a.creation !== "pending") return state.expectedAgentId
+      if (!a.report && !state.outcome && a.creation !== "pending")
+        return { agentId: state.expectedAgentId, revision: m.revision }
     })
     if (!expected) return false
-    const worker = await this.route.inspect(expected).catch(() => null)
-    return observe(this.journal, num, id, worker, event)
+    const worker = await this.route.inspect(expected.agentId).catch(() => null)
+    return observe(this.journal, num, id, worker, event, expected.revision)
   }
 
-  private async perform(owner: Coordinator, num: number, id: string, step: "create" | "send") {
+  private async perform(owner: Coordinator, num: number, id: string, step: "create" | "send", versions: number[]) {
     const parents = this.journal.transition(num, "Check prerequisites", (m, all) => {
       this.journal.authorize(owner)
       const { a } = managed(m, id)
       if (!matches(a.target, this.route)) throw Error("Wrong route")
-      return m.depends_on.filter(d => d.gate === "pr_merged").map(d => all.find(p => p.key === d.outcome)!.num)
+      return mergeParents(m, all).map(p => p.num)
     })
     const available = await this.route.available().catch(() => false)
     if (available) await Promise.all(parents.map(parent => refreshPullRequest(this.journal, parent, this.request)))
@@ -155,6 +171,7 @@ export class Dispatch {
     const intent = this.journal.transition(num, "Recorded " + step + " intent for " + id, (m, all) => {
       this.journal.authorize(owner)
       const { a, state } = managed(m, id)
+      if (!same(versions, decisionVersions(m, all))) return
       if (step === "create" && a.creation !== "pending") return
       if (step === "send" && (a.creation !== "bound" || state.messageId || state.waiting)) return
       if (!available || !matches(a.target, this.route)) {
@@ -185,17 +202,18 @@ export class Dispatch {
     return true
   }
 
-  async advance(owner: Coordinator, num: number, id: string) {
-    const phase = this.journal.transition(num, "Read attempt", m => {
+  async advance(owner: Coordinator, num: number, id: string, revision?: number) {
+    const { phase, versions } = this.journal.transition(num, "Read attempt", (m, all) => {
       this.journal.authorize(owner)
+      if (revision !== undefined && m.revision !== revision) throw Error("Stale attempt")
       const { a, state } = managed(m, id)
       if (!matches(a.target, this.route)) throw Error("Wrong route")
-      return state.messageId ? "inspect" : a.creation
+      return { phase: state.messageId ? "inspect" : a.creation, versions: decisionVersions(m, all) }
     })
     if (phase === "inspect") return this.reconcile(num, id)
-    if (phase === "pending" && !await this.perform(owner, num, id, "create")) return false
+    if (phase === "pending" && !await this.perform(owner, num, id, "create", versions)) return false
     if (phase !== "bound" && !await this.reconcile(num, id)) return false
-    if (!await this.perform(owner, num, id, "send")) return false
+    if (!await this.perform(owner, num, id, "send", versions)) return false
     return this.reconcile(num, id)
   }
 }

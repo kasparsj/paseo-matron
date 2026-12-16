@@ -1,10 +1,12 @@
 # Paseo Matron
 
-Paseo Matron is a Phase 1 Paseo plugin for coordinating work across repositories and machines. The goal is to see who owns each task, what needs your decision and what can start next, even after you replace the coordinator conversation.
+Paseo Matron is a Paseo plugin for coordinating work across repositories and machines. The goal is to see who owns each task, what needs your decision and what can start next, even after you replace the coordinator conversation.
 
-**Phase 1 passed on a disposable Ubuntu daemon.** The Journal, six coordinator tools and read-only dashboard ran in Paseo. The manual trial used scripted agents, simulated approvals and PR facts. See the [results and limits](docs/phase-1-results.md). The bundled Bridge code comes from a [pinned public upstream revision](docs/upstream-bridge.md). The last column describes future work.
+**Phase 1 passed on a disposable Ubuntu daemon.** The Journal, six coordinator tools and read-only dashboard ran in Paseo. The manual trial used scripted agents, simulated approvals and PR facts. See the [results and limits](docs/phase-1-results.md). The bundled Bridge code comes from a [pinned public upstream revision](docs/upstream-bridge.md).
 
-**Phase 2 adds dispatch recovery and read-only PR checks.** Launches and merges remain manual. The installed plugin observes managed turns. Automatic dispatch still needs a trusted approval path and integrated provider verification. See the [implementation results](docs/phase-2-results.md) and [Ubuntu and Mac verification report](docs/phase-2-dispatch-results.md).
+**Phase 2.5 adds local operator decisions and explicit worker dispatch.** The dashboard shows the exact scope, PR evidence and delivery state. A trusted operator can start or recover one Ubuntu Codex worker. There is no unattended launch or merge. The [integration trial](docs/phase-2.5-results.md) used the real Codex CLI with scripted model responses. See also the [Phase 2 implementation](docs/phase-2-results.md) and [independent transport trial](docs/phase-2-dispatch-results.md).
+
+**Phase 3 adds the [Coordinator skill](skills/paseo-matron-coordinator/SKILL.md).** It covers intake from another chat, independent review, rework, handoff and a single linked briefing. The [manual scenario](docs/phase-3-results.md) and local messaging ran separately. Operator input and PR events were simulated. An isolated human decision, live PR event, Mac dispatch and a full authenticated trial remain unverified.
 
 ## Matron vs. Paseo Matron
 
@@ -14,14 +16,14 @@ Paseo Matron is aimed at people who already use Paseo and want Matron’s projec
 
 | Workflow | Matron today | Paseo Matron MVP | Later plans |
 | --- | --- | --- | --- |
-| Track work | Projects, missions, tasks, milestones and questions | Cross-project dashboard with owners, checks, dependencies, blockers and decisions | Accept requests from other chats and report back to the requester |
-| Delegate and review | Coordinator assigns work to sessions across machines | Use Paseo tools manually to assign workers and reviewers and record outcomes | Automate assignment, review follow-up and cross-host recovery once delivery is verified |
-| Resume dependent work | Journal tracks prerequisites, approvals and pending actions | Show what is blocked. Test approval and merge rules with simulated data | Verify the actual PR merge before starting dependent work. Keep launch and merge approvals separate |
+| Track work | Projects, missions, tasks, milestones and questions | Dashboard with owners, checks, dependencies and decisions. Forward requests to the operator-designated Coordinator | Verify cross-host intake and return routing |
+| Delegate and review | Coordinator assigns work to sessions across machines | Start a local worker from the operator terminal. Assign reviewers and remote workers manually | Automate assignment, review follow-up and cross-host recovery once delivery is verified |
+| Resume dependent work | Journal tracks prerequisites, approvals and pending actions | Check launch and merge decisions separately and verify a public GitHub PR | Resume eligible work on qualified routes |
 | Recover after interruption | Shared Journal and session recovery procedures | A replacement coordinator can reconstruct the plan from saved records | Recheck uncertain assignments and missed updates before retrying |
-| Report progress | Scheduled sweeps, briefings and weekly project stories | Dashboard and manual summaries | Linked briefings and checks for stalled work |
-| Remember preferences | General memory service | Save instructions with the project | Retain standing coordinator preferences by scope |
+| Report progress | Scheduled sweeps, briefings and weekly project stories | Dashboard and a linked briefing from the Coordinator | Checks for stalled work |
+| Remember preferences | General memory service | Save applicable local defaults with project instructions | Verify preference handling across hosts |
 
-For example, if an app migration must wait for a library PR to merge, the dashboard shows the blocker. Someone would still need to verify the merge and start the worker. The later goal is to resume automatically once the merge and required permissions are verified.
+For example, if an app migration must wait for a library PR to merge, the dashboard shows the blocker. A GitHub read checks the expected head and base. An operator must still authorize the launch and explicitly start the worker.
 
 ## What stays outside the current roadmap
 
@@ -65,7 +67,38 @@ Open or reopen that interactive agent to receive tools. Change ownership only wh
 | `mission_get`, `mission_list` | Look up one mission by `num` or read across projects. |
 | `mission_update` | Send `num`, the mission `revision`, a request `key` and a [typed change](shared/model.ts). |
 
-Use one unique request key per change. Retry with the identical payload. Read the latest state before issuing a different change. A plan fixes its target, task and PR scope. The coordinator records reachability manually. Reserve before contacting a worker, bind the agent ID, record task receipt and attach the report. Record a separate check result with evidence. Stop and inspect the bound conversation if creation or delivery is uncertain. Only the test harness injects decisions and merge facts. A mission requiring them stays gated without those facts.
+Use one unique request key per Journal change. Retry it only under the same binding with the identical payload. Never repeat an external send based on a replayed receipt. Read the latest state before issuing a different change. A plan fixes its target, task and PR scope. The coordinator records reachability manually. For manual assignments, reserve before contacting a worker, bind the agent ID, record task receipt and attach the report. Record a separate check result with evidence. Stop and inspect the bound conversation if creation or delivery is uncertain. For a managed worker, use the operator flow below instead of a manual reservation. Never contact a second worker to resolve an uncertain send.
+
+### Use the Coordinator skill
+
+The skill lives separately from the plugin in [skills/paseo-matron-coordinator](skills/paseo-matron-coordinator/). After binding, the operator supplies the trusted host, workspace, agent and revision to requesting chats and refreshes them on transfer. Discovery is manual. Optional standing preferences are local to the Journal host. The [call guide](skills/paseo-matron-coordinator/references/manual.md) describes the records and the Node helper, which prepares JSON without sending messages or writing Journal.
+
+Use `$paseo-matron-coordinator` to forward one request with a stable ID and verified return address, or to resume it in the bound conversation. Reconcile open attempts and previous send intents before a handoff. For managed work, the operator owns reservation and delivery. The Coordinator reads the attempt, verifies the report and arranges any required manual review. A chat reply cannot authorize launch or merge. Agents must never act as the operator.
+
+### Review decisions and dispatch locally
+
+Use a private terminal on the daemon host. Only the operator and trusted daemon code may control the Journal, CLI, plugin files and terminal. Both the daemon home and its `paseo-matron` directory must belong to the operator and have no group or other access. A process with the same account privileges can simulate a terminal or edit SQLite. **If agents have that access, keep privileged actions manual outside this plugin.** A terminal challenge prevents accidental piped answers. It cannot prove who is at the keyboard.
+
+Use the mission number shown on the selected dashboard. The CLI uses the existing Paseo 0.19.2 client SDK. Review the project, mission ID, revisions, checks, exact destination and task or PR. Each decision and launch displays the current record again and asks you to type a fresh confirmation. Stop if anything differs. The decision or grant must match the reviewed mission and coordinator. If approval changes during dispatch, review the saved attempt again. Reapproval alone cannot resume it.
+
+```bash
+node --experimental-strip-types server/operator.ts "${TRIAL_HOME:?}" "${MISSION_NUM:?}" review
+```
+
+Replace `review` with one action at a time.
+
+| Action | Effect |
+| --- | --- |
+| `approve worker`, `deny worker`, `revoke worker` | Record a decision for this plan, role, host, workspace, runtime and task. Use `reviewer` for the separate manual review role. |
+| `approve merge`, `deny merge`, `revoke merge` | Record a separate decision for repository, number, head and base. This never performs a merge. |
+| `recheck` | Invalidate the previous result and read the public PR from GitHub. Recheck after a missed signal, outage or reload. |
+| `dispatch` | Reserve and advance one explicitly approved local worker. Only Ubuntu, Paseo 0.19.2, `codex/gpt-6-luna` in `auto` mode and the default plugin ID are supported here. Use an explicit loopback listener or private local socket. |
+| `recover` | Inspect the existing managed attempt. This cannot create a worker or send a task. |
+| `resume` | Advance the same reviewed attempt if eligible. After send intent it can only inspect delivery. |
+
+After a lost reply, run `review` first. Use `recover` for a managed attempt and check the exact worker and timeline before considering `resume`. A missing receipt is ambiguous. Revocation stops future authorized steps but cannot recall a committed send. A completed turn still needs a report and checks.
+
+The plugin listens for matching checkout and workspace PR signals after the first dashboard read, agent open or successful operator RPC. Only a scoped merge approval enables these background reads. Signals can be missed. GitHub reads are anonymous and limited to the recorded public PR. A notification never supplies merge evidence or starts work. See the [trust boundary and trial limits](docs/phase-2.5-results.md).
 
 ## Further reading
 

@@ -31,11 +31,11 @@ export function validateGraph(plans: Plan[], added?: Plan) {
   plans.forEach(visit)
 }
 
-function approved(m: Mission, kind: "launch" | "merge", trial: boolean, role: Attempt["role"] = "worker") {
+export function approved(m: Mission, kind: "launch" | "merge", trial: boolean, role: Attempt["role"] = "worker") {
   const d = m.decisions.findLast(
-    (d) => d.scope.kind === kind && (d.scope.kind !== "launch" || d.scope.role === role),
+    (d) => (trial || d.source === "operator") && d.scope.kind === kind && (d.scope.kind !== "launch" || d.scope.role === role),
   )
-  if (!d || (!trial && d.source !== "operator") || d.revision !== m.planRevision || d.answer !== "approved")
+  if (!d || d.revision !== m.planRevision || d.answer !== "approved")
     return false
   return d.scope.kind === "launch" ? same(d.scope.target, m.target) : same(d.scope.pr, m.pr)
 }
@@ -91,7 +91,9 @@ export function blockers(m: Mission, all: Mission[], role: Attempt["role"], tria
 
 export function view(m: Mission, all: Mission[], trial = false): Project["missions"][number] {
   const current = m.attempts.find(open)
-  const reasons = blockers(m, all, current?.role ?? "worker", trial, !!current?.dispatch)
+  const reviewDue = m.reviewRequired && m.attempts.findLast(a => a.report)?.role === "worker"
+  const role = current?.role ?? (reviewDue ? "reviewer" : "worker")
+  const reasons = blockers(m, all, role, trial, !!current?.dispatch)
   if (current?.dispatch?.waiting) reasons.push(current.dispatch.waiting)
   const outcome = current?.dispatch?.outcome
   if (outcome === "failed" || outcome === "canceled") reasons.push("Worker turn " + outcome)
@@ -110,7 +112,7 @@ export function view(m: Mission, all: Mission[], trial = false): Project["missio
     reasons,
     needsMergeDecision: !!m.pr && !approved(m, "merge", trial),
     mergeVerified: merged(m, trial),
-    needsLaunchDecision: needsLaunch(m, current?.role ?? "worker", trial, !!current?.dispatch),
+    needsLaunchDecision: needsLaunch(m, role, trial, !!current?.dispatch),
     status: reasons.length
       ? "blocked"
       : current

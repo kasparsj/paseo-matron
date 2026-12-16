@@ -1,16 +1,16 @@
 # paseo-matron roadmap
 
-Phase 2 implementation and route checks · 16 December 2026
+Phase 2.5 operator integration and Phase 3 Coordinator trial · 16 December 2026
 
 **Goal** — Give the user one place in Paseo to delegate work across repositories and machines. The coordinator should know what is running, what needs a decision, and what can start next, even after a conversation is replaced.
 
-**Recommendation** — Ship one Paseo plugin with two internal modules, Journal and Bridge. Build Journal first. Use a separate Coordinator skill to try the workflow before automating it. Keep one authoritative record of work across hosts.
+**Design** — One Paseo plugin contains Journal and Bridge. A separate [Coordinator skill](../skills/paseo-matron-coordinator/SKILL.md) guides delegation and recovery. One Journal holds the authoritative record across hosts.
 
 Phase 1 passed on a disposable Ubuntu daemon with scripted agents and fixture approvals and PR facts. See the [Ubuntu trial results](phase-1-results.md). The public Phase 1 build already uses [ten upstream Bridge files](upstream-bridge.md).
 
 ## Where the investigation stands
 
-Start with the [manual trial plan](manual-trial.md). Use one Paseo-owned Journal on Ubuntu for the trial. The [independent Phase 2 checks](phase-2-dispatch-results.md) support one opening send over the tested Ubuntu Codex SDK route. Keep real dispatch manual pending trusted approval and integrated verification. Long-term Ubuntu availability remains untested.
+Start with the [manual trial plan](manual-trial.md). Use one Paseo-owned Journal on Ubuntu for the trial. The [independent Phase 2 checks](phase-2-dispatch-results.md) support one opening send over the tested Ubuntu Codex SDK route. The [operator trial](phase-2.5-results.md) used simulated terminal input and scripted model replies. The [Coordinator trial](phase-3-results.md) exercised the manual scenario separately. Keep privileged actions outside the plugin without an isolated operator account. Long-term Ubuntu availability remains untested.
 
 - [Feature coverage](feature-coverage.md) compares the trial and later targets with all 12 Matron Coordinator procedures and identifies omissions.
 - [Reuse decision](reuse-decision.md) compares both tested designs. Include selected Bridge modules unchanged and keep the first release independent of a Matron client.
@@ -27,7 +27,7 @@ Start with the [manual trial plan](manual-trial.md). Use one Paseo-owned Journal
 2. The coordinator creates one project with library, documentation and migration missions. The library and documentation can start immediately. Migration waits for the specified merge.
 3. Workers run in appropriate workspaces. The coordinator can take more requests while they work. Each worker reports changes, checks, remaining risks and links.
 4. An independent reviewer inspects the changes in the relevant worktree. The coordinator routes findings back to the original worker and tracks unresolved decisions.
-5. The user approves a specific merge. The coordinator checks the actual merge before starting migration. A closed, unmerged PR leaves migration blocked.
+5. The user approves a specific merge. The coordinator checks the actual merge before requesting a separate migration launch. A closed, unmerged PR leaves migration blocked.
 6. The user gets a short briefing with links to the missions, conversations, PRs and verification evidence. A replacement coordinator can reconstruct the same status from Journal.
 
 ## Research findings
@@ -49,7 +49,7 @@ Paseo already supports the core delegation loop. Matron adds durable ownership, 
 
 ### What we verified
 
-- The Ubuntu daemon reported version `0.19.2`. During the initial inspection the registered MacBook Pro (2) was online on `0.21.3`. These are observations from this setup, not minimum supported versions.
+- The Ubuntu daemon reported version `0.19.2`. During the initial inspection a registered Mac was online on `0.21.3`. These are observations from this setup, not minimum supported versions.
 - The connected tool surface exposed host discovery, agent creation and messaging, activity and status queries, Progress, heartbeats, schedules, permission handling and PR subscriptions.
 - The installed tools used `notifyOnFinish`. The public [MCP reference](https://paseo.sh/docs/mcp.md) also describes subscription-based callbacks on newer interfaces. Check the actual daemon contract before choosing an API. External MCP clients may need to query status and activity themselves.
 - For a handoff that must survive a busy recipient's current turn, prefer `activeTurnBehavior: "queue"` and check the returned guidance. An unread steer can be lost on interruption. Track acceptance separately from the downstream result.
@@ -108,20 +108,28 @@ Follow the [implementation workflow](implementation-workflow.md) for build order
 - [ ] Repeat on an authorized disposable MacBook route. No such destination was available.
 - [x] Bind each attempt to its mission, host, workspace and agent. Record intent before dispatch and reconcile uncertain replies before retrying.
 - [x] Separate launch and merge decisions. Recheck repository, PR, head, base and merge outcome with a read-only GitHub request. A live read verified a merged public PR and rejected a mismatched head.
-- [ ] Connect a verified human decision source and live PR notifications. No approval tool or automatic subscription is installed.
+- [x] Add an operator-only terminal for scoped decisions and explicit dispatch. The dashboard and six coordinator tools cannot grant consent.
+- [x] Connect checkout and workspace PR hints to fresh GitHub reads. Provide an explicit recheck for missing notifications.
+- [ ] Verify a real human operating an isolated account, an authenticated model turn through the installed dispatcher and delivery of a live matching PR change.
 - [x] Persist pending changes until the coordinator acknowledges the version it inspected. Recheck after reconnect and retain work that is waiting for capacity.
 - [ ] Add remote plugin installations only where local hooks or tools are necessary.
 
 **Exit check passed in isolation.** Duplicate recovery after losing both replies produced one bound worker and one opening task. Revocation kept an idle worker at zero starts. Denial, worker failure, a changed PR or unmerged closure blocked progress. See [Phase 2 evidence and limitations](phase-2-results.md). Production automation remains off.
 
+#### Phase 2.5 integration
+
+[Ubuntu integration results](phase-2.5-results.md) cover terminal decisions, single-use dispatch grants, three Codex workers with scripted model responses, lost replies, restart, reload and a Chromium dashboard check. Live GitHub reads matched a merged public PR and rejected a different head. The event payloads and terminal input were simulated. Only an explicit operator action can start work. Unattended launch is disabled. Mac dispatch and all merges remain manual.
+
 ### 3. Reusable Coordinator skill
 
-- [ ] Adapt the Matron intake, continuation, session recovery, review and briefing procedures. Delegate implementation and investigation to workers. Keep verification and reporting with the coordinator.
-- [ ] Make the coordinator discoverable from other chats by storing its host and agent IDs. Define how a replacement takes ownership and how results return to the requesting conversation.
-- [ ] Add a bounded heartbeat for stalled work when needed. Use a fresh scheduled agent only for tasks that can reconstruct their context from Journal.
-- [ ] Preserve standing preferences by scope. Summarize decisions and link the relevant conversations and deliverables.
+- [x] Package intake, delegation, independent review, rework, recovery and a linked briefing in the [Coordinator skill](../skills/paseo-matron-coordinator/SKILL.md).
+- [x] Document [operator-supplied discovery](../skills/paseo-matron-coordinator/references/manual.md#find-the-coordinator), verified return addresses and explicit ownership transfer. A replacement recovered the project mid-review in the manual fixture.
+- [x] Snapshot local Journal and source-workspace preferences at intake. There is no shared preference service.
+- [x] Check callback-driven follow-up in isolation. No stall required a heartbeat. Reconcile outstanding callbacks manually on transfer.
+- [ ] Verify remote sender identity, return routing and callback delivery across a handoff.
+- [ ] Run the full authenticated scenario from one request through independent review, replacement, operator decisions, verified merge, migration and a single return briefing.
 
-**Exit check** — From a different chat, delegate the example request once. Confirm that the coordinator handles review, asks for the required approval, resumes after a restart and reports the verified outcome without the user chasing workers.
+**Manual scenario passed separately.** The [Phase 3 results](phase-3-results.md) distinguish the scripted Journal scenario from local Paseo messaging. Managed dispatch owns its reservation and opening task. Reviewers and unqualified routes use authorized manual delegation. A decision alone never launches work. The end-to-end exit check remains open.
 
 ## Source material
 
