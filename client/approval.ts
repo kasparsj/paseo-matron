@@ -5,12 +5,17 @@ import {
 } from "../shared/switch.ts"
 import type { FirstViewerReply, FirstViewerRequest, ViewerReply, ViewerRequest } from "../shared/viewer.ts"
 import type { Viewer } from "./proof.ts"
+import { createWorkspaceShortcuts, type WorkspaceShortcuts } from "./workspace.ts"
 
 type Target = Omit<Extract<SetupIntent, { action: "pair" }>, "action" | "publicKey">
 type Step = Extract<SetupReply, { state: "pairing" | "review" }>
 export type DashboardSession = {
   viewer: Viewer, id: string, seq: number, expiresAt?: number, source?: Source, hostDevice?: boolean,
-  reading?: Promise<void>,
+  reading?: Promise<void>, shortcuts?: WorkspaceShortcuts,
+}
+type Dashboard = {
+  serverId: string, scope: string, session: DashboardSession, source: Source, marker: object,
+  parked: boolean, clearShortcuts: () => void,
 }
 type Handoff = { first: FirstSession, viewer: Viewer }
 export type Approval = ReturnType<typeof createApproval>
@@ -39,7 +44,7 @@ export function createApproval() {
   let committing: Promise<void> | undefined
   let release: (() => void) | undefined
   let handoff: Handoff | undefined
-  let dashboard: { serverId: string, scope: string, session: DashboardSession, marker: object, parked: boolean } | undefined
+  let dashboard: Dashboard | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
   let closed = false
   const cleanups = new Set<() => void>()
@@ -160,24 +165,51 @@ export function createApproval() {
   }
 
   function observe(serverId: string, connectedScope?: string) {
-    if (dashboard && (dashboard.serverId !== serverId || dashboard.scope !== connectedScope)) invalidate(dashboard.session)
+    const current = verifiedDashboard()
+    if (current && (current.serverId !== serverId || current.scope !== connectedScope)) invalidate(current.session)
     if (handoff && (handoff.first.serverId !== serverId || handoff.first.scope !== connectedScope ||
       handoff.first.expiresAt <= Date.now())) drop()
   }
 
   function invalidate(session: DashboardSession) {
     session.source = undefined
-    if (dashboard?.session === session) dashboard = undefined
+    session.shortcuts = undefined
+    if (dashboard?.session === session) {
+      dashboard.clearShortcuts()
+      dashboard = undefined
+    }
+  }
+
+  function verifiedDashboard() {
+    if (!dashboard) return
+    const { session, source } = dashboard
+    if (!session.source || session.expiresAt !== undefined || !sameSource(session.source, source)) {
+      invalidate(session)
+      return
+    }
+    return dashboard
+  }
+
+  function shortcutsActive(marker: object) {
+    const current = verifiedDashboard()
+    return current?.marker === marker && !current.parked
   }
 
   function activate(serverId: string, scope: string, session: DashboardSession) {
+    const current = verifiedDashboard()
     if (closed || !session.source || session.expiresAt !== undefined) return
-    if (dashboard?.session === session) {
-      if (dashboard.serverId !== serverId || dashboard.scope !== scope) return
-      dashboard.parked = false
+    if (current?.session === session) {
+      if (current.serverId !== serverId || current.scope !== scope) {
+        invalidate(session)
+        return
+      }
+      current.parked = false
     } else {
-      if (dashboard) invalidate(dashboard.session)
-      dashboard = { serverId, scope, session, marker: Object.freeze({}), parked: false }
+      if (current) invalidate(current.session)
+      const marker = Object.freeze({})
+      const { shortcuts, clear } = createWorkspaceShortcuts(serverId, marker, () => shortcutsActive(marker))
+      session.shortcuts = shortcuts
+      dashboard = { serverId, scope, session, source: { ...session.source }, marker, parked: false, clearShortcuts: clear }
     }
     return dashboard
   }
@@ -186,7 +218,8 @@ export function createApproval() {
     begin, observe, invalidate,
     waitForCommit: () => committing,
     marker(serverId: string) {
-      if (dashboard?.serverId === serverId && dashboard.session.source) return dashboard.marker
+      const current = verifiedDashboard()
+      if (current?.serverId === serverId) return current.marker
     },
     activate(serverId: string, scope: string, session: DashboardSession) {
       return !!activate(serverId, scope, session)

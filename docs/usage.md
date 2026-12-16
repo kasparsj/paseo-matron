@@ -10,7 +10,18 @@
 4. Choose a Matron project, then a mission. Review its status, questions and milestones. To answer a question, use its number in Matron, then select **Refresh** in Paseo.
 5. Close the plugin to return to the workspace. Run the command again from another workspace to see its label.
 
-The workspace label tells you where you started. It does not filter the project list or save a mission choice. Each visit starts with all projects available to your viewer. Open **Matron** in the sidebar to see that list without a workspace label.
+Open **Matron** in the sidebar for the full list of visible projects without a workspace label.
+
+## Remember a destination for this session
+
+- On a project, select **Remember project for this session** to suggest it across workspaces in this Paseo project.
+- On a mission, select **Remember mission for this workspace** to save that exact project and mission together. This choice takes priority, even if you later change or forget the suggested project.
+
+Check the Paseo host, project and workspace, the Matron account and the destination. Select **Save** or **Replace** to confirm. **Cancel** keeps your previous choices.
+
+When you run the command again, select **Open** to go straight to the suggestion or mission. **Choose another** returns to the list. Use **Forget workspace mission** or **Forget project suggestion** to remove just that choice.
+
+These shortcuts stay in this viewer’s memory. Signing out, reloading or changing the connection clears them. If a mission moves or a project merges, choose again. A failed access check locks the dashboard.
 
 ## Choose a Journal
 

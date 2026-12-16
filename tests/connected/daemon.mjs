@@ -10,7 +10,7 @@ import { promisify } from "node:util"
 const exec = promisify(execFile)
 const id = "paseo-matron"
 
-export async function install(t, web = false) {
+export async function install(t, web = false, plugin = process.cwd()) {
   const root = mkdtempSync("/tmp/matron-installed-")
   const home = join(root, "daemon")
   let listen = join(root, "paseo.sock")
@@ -60,9 +60,9 @@ export async function install(t, web = false) {
 
   async function load(action) {
     await exec("npm", ["run", "typecheck"], { env })
-    await paseo("plugin", action, action === "install" ? process.cwd() : id)
+    await paseo("plugin", action, action === "install" ? plugin : id)
     const [row] = JSON.parse(await paseo("plugin", "ls", id, "--json"))
-    assert.equal(row.path, process.cwd())
+    assert.equal(row.path, plugin)
     assert.equal(row.status, "running")
   }
   await load("install")
