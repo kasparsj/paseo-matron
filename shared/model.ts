@@ -48,6 +48,14 @@ export const attempt = z.strictObject({
   creation: z.enum(["pending", "bound", "uncertain", "failed"]),
   delivery: z.enum(["pending", "received", "uncertain", "failed"]),
   report: evidence.optional(),
+  dispatch: z.strictObject({
+    expectedAgentId: z.uuid(),
+    messageId: z.uuid().optional(),
+    accepted: z.boolean().optional(),
+    turnId: title.optional(),
+    outcome: z.enum(["completed", "failed", "canceled"]).optional(),
+    waiting: title.optional(),
+  }).optional(),
 })
 const result = z.enum(["passed", "failed"])
 export const decision = z.strictObject({
@@ -56,17 +64,17 @@ export const decision = z.strictObject({
     z.strictObject({ kind: z.literal("merge"), pr: pullRequest }),
   ]),
   revision: num,
-  source: z.literal("fixture"),
+  source: z.enum(["fixture", "operator"]),
   answer: z.enum(["approved", "denied", "revoked"]),
   time: text,
 })
 export const observation = z.strictObject({
   pr: pullRequest,
-  state: z.enum(["open", "closed", "merged"]),
+  state: z.enum(["open", "closed", "merged", "unknown"]),
   verified: z.boolean(),
   mergeCommit: commit.optional(),
   time: text,
-  source: z.literal("fixture"),
+  source: z.enum(["fixture", "github"]),
 })
 export const update = z.strictObject({
   num,
@@ -108,6 +116,7 @@ export const record = plan.extend({
   evidence: z.array(evidence),
   decisions: z.array(decision),
   observations: z.array(observation),
+  checkingPr: z.uuid().optional(),
 })
 export const missionView = record.extend({
   status: z.enum(["ready", "active", "blocked", "done"]),

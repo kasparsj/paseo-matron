@@ -8,7 +8,9 @@ import { record, decision, observation as mergeFact } from "../shared/model.ts"
 
 // Inject facts only in the test harness. The plugin cannot write these fields.
 class TrialJournal extends Journal {
+  trial = true
   recordFixture(num, key, value) {
+    if (value.source !== "fixture") throw Error("Expected fixture source")
     const fact = "scope" in value ? decision.parse(value) : mergeFact.parse(value)
     return this.commit(
       "fixture",

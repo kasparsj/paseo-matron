@@ -1,6 +1,6 @@
 # paseo-matron roadmap
 
-Phase 1 trial and later plans · 16 December 2026
+Phase 2 implementation and route checks · 16 December 2026
 
 **Goal** — Give the user one place in Paseo to delegate work across repositories and machines. The coordinator should know what is running, what needs a decision, and what can start next, even after a conversation is replaced.
 
@@ -10,7 +10,7 @@ Phase 1 passed on a disposable Ubuntu daemon with scripted agents and fixture ap
 
 ## Where the investigation stands
 
-Start with the [manual trial plan](manual-trial.md). Use one Paseo-owned Journal on Ubuntu for the trial. The [dispatch results](dispatch-results.md) support keeping real dispatch manual on both routes. Long-term Ubuntu availability remains untested.
+Start with the [manual trial plan](manual-trial.md). Use one Paseo-owned Journal on Ubuntu for the trial. The [independent Phase 2 checks](phase-2-dispatch-results.md) support one opening send over the tested Ubuntu Codex SDK route. Keep real dispatch manual pending trusted approval and integrated verification. Long-term Ubuntu availability remains untested.
 
 - [Feature coverage](feature-coverage.md) compares the trial and later targets with all 12 Matron Coordinator procedures and identifies omissions.
 - [Reuse decision](reuse-decision.md) compares both tested designs. Include selected Bridge modules unchanged and keep the first release independent of a Matron client.
@@ -99,16 +99,20 @@ Follow the [implementation workflow](implementation-workflow.md) for build order
 
 ### 2. Bridge and reliable continuation
 
+[Public Bridge checks](upstream-bridge.md#phase-2-checks-before-dispatch) passed at `08efbbd4b9a886f4442f4cdd137aecbde42deec3`. Two refreshes made no changes. Typecheck, 27 tests and live coordinator tool replay across reload passed. Intake now rejects repeated dependency edges.
+
 - [x] Replace the 18 private Bridge files with [ten pinned public files](upstream-bridge.md) for the Phase 1 publication.
-- [ ] Add a repeatable upstream refresh script and check for changed imports.
-- [ ] Verify equivalent validation and tool responses, run the full suite and confirm plugin load, reload and persistence without access to the private fork. Record results before implementing automatic dispatch.
-- [ ] Test a harmless worker on Ubuntu and another on the MacBook. Record which daemon sees each hook, callback, permission request and error. Repeat with a disconnect and a plugin reload in a test environment.
-- [ ] Bind each attempt to its mission, host, workspace and agent. Record intent before dispatch and reconcile uncertain replies before retrying.
-- [ ] Use PR subscriptions to trigger a fresh check of the repository, PR, head, base and merge outcome. Track launch permission separately from merge permission.
-- [ ] Persist pending changes until the coordinator acknowledges the version it inspected. Recheck after reconnect and retain work that is waiting for capacity.
+- [x] Add a repeatable upstream refresh script and check for changed imports.
+- [x] Verify equivalent validation and tool responses, run the full suite and confirm plugin load, reload and persistence without access to the private fork. Record results before implementing automatic dispatch.
+- [x] Verify Ubuntu creation, delivery, events, failures, disconnect and reload. The [independent test](phase-2-dispatch-results.md) covered real Codex transport. The [integrated test](phase-2-results.md) used a scripted provider.
+- [ ] Repeat on an authorized disposable MacBook route. No such destination was available.
+- [x] Bind each attempt to its mission, host, workspace and agent. Record intent before dispatch and reconcile uncertain replies before retrying.
+- [x] Separate launch and merge decisions. Recheck repository, PR, head, base and merge outcome with a read-only GitHub request. A live read verified a merged public PR and rejected a mismatched head.
+- [ ] Connect a verified human decision source and live PR notifications. No approval tool or automatic subscription is installed.
+- [x] Persist pending changes until the coordinator acknowledges the version it inspected. Recheck after reconnect and retain work that is waiting for capacity.
 - [ ] Add remote plugin installations only where local hooks or tools are necessary.
 
-**Exit check** — Duplicate events, a lost launch reply and a coordinator restart produce one verified worker assignment. A denied launch, failed worker, changed PR head or closed unmerged PR cannot silently advance the mission.
+**Exit check passed in isolation.** Duplicate recovery after losing both replies produced one bound worker and one opening task. Revocation kept an idle worker at zero starts. Denial, worker failure, a changed PR or unmerged closure blocked progress. See [Phase 2 evidence and limitations](phase-2-results.md). Production automation remains off.
 
 ### 3. Reusable Coordinator skill
 

@@ -1,3 +1,4 @@
+import { observeTurn } from "./server/local.ts"
 import { toolsFor } from "./server/tools.ts"
 import type { PluginServerContext } from "@getpaseo/plugin/server"
 import { openDatabase } from "./server/database.ts"
@@ -7,6 +8,7 @@ import { dashboardRpc } from "./shared/dashboard.ts"
 export default function contribute(server: PluginServerContext) {
   const journal = new Journal(openDatabase())
   server.handle(dashboardRpc, () => journal.dashboard())
+  server.addHook("agent.turn.after", async (event, { paseo }) => observeTurn(journal, paseo, event))
   server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     try {
       const tools = toolsFor(journal, request)

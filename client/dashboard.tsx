@@ -148,13 +148,13 @@ function Decisions({ mission, styles }: { mission: Mission; styles: Styles }) {
             <Text style={styles.copy}>{label}</Text>
             <Text style={[styles.tone, styles[answerTones[decision.answer]]]}>{answers[decision.answer]}</Text>
           </View>
-          <Text style={styles.description}>Fixture decision · {formatTime(decision.time)}</Text>
+          <Text style={styles.description}>{decision.source === "fixture" ? "Fixture" : "Operator"} decision · {formatTime(decision.time)}</Text>
         </View>
       ))}
       {mission.pr && (
         <Text style={styles.description}>
           {mission.pr.repository} #{mission.pr.number} into {mission.pr.base}
-          {mission.mergeVerified ? " · Merge verified by fixture" : " · Awaiting verified merge"}
+          {mission.mergeVerified ? " · Merge verified" : " · Awaiting verified merge"}
         </Text>
       )}
     </Group>

@@ -77,6 +77,7 @@ test("entry matches the daemon identity and exposes a read-only dashboard", asyn
         read = handler
       },
       addHook(name, handler) {
+        if (name === "agent.turn.after") return
         assert.equal(name, "agent.open.before")
         open = handler
       },
@@ -92,4 +93,68 @@ test("entry matches the daemon identity and exposes a read-only dashboard", asyn
     if (previous === undefined) delete process.env.PASEO_HOME
     else process.env.PASEO_HOME = previous
   }
+})
+
+test("intake limits and graph errors leave no project, activity or receipt", async (t) => {
+  const { journal, owner } = fixture(t)
+  const { call } = session(journal, owner)
+  const repeat = (count, fn) => Array.from({ length: count }, (_, i) => fn(i))
+  const checks = repeat(24, (i) => ({ key: "key-" + i, title: "Check" }))
+  const edges = checks.map(({ key }) => ({ outcome: "docs", gate: "task_done", check: key }))
+  for (const patch of [
+    { key: "" }, { key: "-start" }, { key: "Mixed" }, { key: "bad key" }, { key: "x".repeat(41) },
+    { title: "x".repeat(201) }, { next: "x".repeat(4001) }, { checks: [] },
+    { checks: [{ key: "_", title: "bad" }] }, { checks: [...checks, checks[0]] },
+    { checks: [checks[0], checks[0]] }, { depends_on: [...edges, edges[0]] },
+    { key: "docs" }, { depends_on: [{ outcome: "migration", gate: "task_done", check: "test" }] },
+    { depends_on: [edges[0], edges[0]] },
+  ]) {
+    const data = structuredClone(intake)
+    data.missions[1].checks = checks
+    Object.assign(data.missions[0], patch)
+    await assert.rejects(call("project_create", data), /Invalid|Too |Duplicate|cycle/)
+  }
+  const missions = repeat(24, (i) => mission("m-" + i))
+  missions[0] = { ...missions[0], key: "x".repeat(40), checks }
+  missions[1] = { ...missions[1], depends_on: edges.map((e) => ({ ...e, outcome: missions[0].key })) }
+  await assert.rejects(call("project_create", { ...intake, missions: [...missions, mission("extra")] }))
+  for (const table of ["projects", "missions", "activity", "receipts"])
+    assert.equal(journal.db.prepare("SELECT count(*) n FROM " + table).get().n, 0)
+  const input = { ...intake, missions, title: "x".repeat(200), instructions: "x".repeat(4000) }
+  const result = await call("project_create", input)
+  assert.equal(result.project.missions.length, 24)
+  assert.deepEqual(result.project, journal.dashboard().projects[0])
+})
+
+test("public Bridge rejects invalid titles and unknown sessions before calling Journal", async () => {
+  const { createMissionsHandlers } = await import("../server/bridge/lib/missions-tools.js")
+  const handlers = createMissionsHandlers({
+    sessions: new Map([["local", { roomId: "local", coordinator: true }]]),
+    journalConvoIdFor: () => "local",
+    client: { create: () => assert.fail("unexpected write") },
+  })
+  assert.equal((await handlers.create({ roomId: "local", title: "" })).status, 400)
+  assert.equal((await handlers.create({ roomId: "other", title: "Forbidden" })).status, 404)
+})
+
+test("tool errors preserve the successful response and ordered history", async (t) => {
+  const { journal, owner } = fixture(t)
+  const { call } = session(journal, owner)
+  const input = { ...intake, missions: [] }
+  const saved = await call("project_create", input)
+  await assert.rejects(call("project_create", { ...input, title: "Other" }), /key conflict/)
+  await assert.rejects(call("project_list", { num: 2 }), /Unknown project/)
+  await assert.rejects(call("mission_get", { num: 1 }), /Unknown mission/)
+  const add = { project: 1, revision: 1, key: "add", mission: mission("docs") }
+  const added = await call("mission_create", add)
+  await assert.rejects(call("mission_create", { ...add, key: "stale" }), /Stale project/)
+  await assert.rejects(call("mission_create", { ...add, revision: 2, key: "dup" }), /Duplicate mission/)
+  const edit = { num: 1, revision: 1, key: "title", change: { kind: "title", title: "New" } }
+  const edited = await call("mission_update", edit)
+  await assert.rejects(call("mission_update", { ...edit, key: "stale" }), /Stale mission/)
+  assert.deepEqual(await call("project_create", input), saved)
+  assert.deepEqual(await call("mission_create", add), added)
+  assert.deepEqual(await call("mission_update", edit), edited)
+  assert.deepEqual((await call("mission_get", { num: 1 })).mission, edited.mission)
+  assert.equal((await call("project_list", { num: 1 })).activity.length, 3)
 })

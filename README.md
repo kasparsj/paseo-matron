@@ -4,6 +4,8 @@ Paseo Matron is a Phase 1 Paseo plugin for coordinating work across repositories
 
 **Phase 1 passed on a disposable Ubuntu daemon.** The Journal, six coordinator tools and read-only dashboard ran in Paseo. The manual trial used scripted agents, simulated approvals and PR facts. See the [results and limits](docs/phase-1-results.md). The bundled Bridge code comes from a [pinned public upstream revision](docs/upstream-bridge.md). The last column describes future work.
 
+**Phase 2 adds dispatch recovery and read-only PR checks.** Launches and merges remain manual. The installed plugin observes managed turns. Automatic dispatch still needs a trusted approval path and integrated provider verification. See the [implementation results](docs/phase-2-results.md) and [Ubuntu and Mac verification report](docs/phase-2-dispatch-results.md).
+
 ## Matron vs. Paseo Matron
 
 Paseo Matron is aimed at people who already use Paseo and want Matron’s project coordination workflow inside it. Paseo provides conversations, agent providers, workspaces, worktrees, messaging and runtime permission prompts.

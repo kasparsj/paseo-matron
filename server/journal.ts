@@ -23,6 +23,7 @@ const json = JSON.stringify
 const decode = (value: unknown) => JSON.parse(String(value))
 
 export class Journal {
+  protected readonly trial: boolean = false
   readonly db: DatabaseSync
   constructor(db: DatabaseSync) {
     this.db = db
@@ -82,7 +83,7 @@ export class Journal {
 
   private project(header: Header): Project {
     const missions = this.missions(header.num)
-    return { ...header, coordinator: this.owner()!, missions: missions.map((m) => view(m, missions)) }
+    return { ...header, coordinator: this.owner()!, missions: missions.map((m) => view(m, missions, this.trial)) }
   }
 
   dashboard(actor?: Coordinator) {
@@ -171,7 +172,6 @@ export class Journal {
   create(actor: Coordinator, raw: z.input<typeof intake>) {
     const data = intake.parse(raw)
     return this.write(actor, data.key, "create", data, () => {
-      if (data.missions.length)
       validateGraph(data.missions)
       const num = Number(this.db.prepare("INSERT INTO projects(body) VALUES ('{}')").run().lastInsertRowid)
       const { key, missions, ...fields } = data
@@ -195,10 +195,28 @@ export class Journal {
       const p = this.header(data.project)
       if (p.revision !== data.revision) throw Error("Stale project revision")
       const all = this.missions(p.num)
-      validateGraph([...all, data.mission])
+      validateGraph([...all, data.mission], data.mission)
       const m = this.insert(p.num, data.mission)
       this.note(p, json(actor), data.key, "Added " + m.title, m.num)
-      return view(m, all)
+      return view(m, all, this.trial)
+    })
+  }
+
+  // Server-only transitions. Read and check current state under the same lock as the write.
+  transition<T>(num: number, action: string, run: (mission: Mission, all: Mission[]) => T): T {
+    return transaction(this.db, () => {
+      const row = this.db.prepare("SELECT project FROM missions WHERE num=?").get(num)
+      if (!row) throw Error("Unknown mission")
+      const all = this.missions(Number(row.project))
+      const m = all.find((m) => m.num === num)!
+      const before = json(m)
+      const result = run(m, all)
+      if (before !== json(m)) {
+        m.revision++
+        this.db.prepare("UPDATE missions SET body=? WHERE num=?").run(json(record.parse(m)), num)
+        this.note(this.header(m.project), "bridge", randomUUID(), action, num)
+      }
+      return result
     })
   }
 
@@ -213,11 +231,11 @@ export class Journal {
       if (m.revision !== data.revision) throw Error("Stale mission revision")
       const change = data.change
       const ack = change.kind === "ack" ? change.generation : undefined
-      if (change.kind !== "ack") apply(m, all, change)
+      if (change.kind !== "ack") apply(m, all, change, this.trial)
       m.revision++
       this.db.prepare("UPDATE missions SET body=? WHERE num=?").run(json(record.parse(m)), m.num)
       this.note(p, json(actor), data.key, json(change), m.num, ack)
-      return view(m, all)
+      return view(m, all, this.trial)
     })
   }
 }
