@@ -2,6 +2,34 @@
 
 Paseo Matron is a Paseo plugin for coordinating work across repositories and machines. The goal is to see who owns each task, what needs your decision and what can start next, even after you replace the coordinator conversation.
 
+## Quick start
+
+If the plugin is installed, open a workspace on its Paseo host. In **Command Center** (Ctrl+K on Ubuntu Web), choose **Open Matron for this workspace**. You can also open **Matron** in the sidebar for the full dashboard.
+
+- **Local SQLite** opens the host’s local records. A new Journal starts empty. No Matron account is needed.
+- **Remote Matron Journal** opens your visible projects. If the dashboard is locked, authorize it in Matron, return to the workspace and run the command again. Select a project, then a mission.
+
+### Install the trial
+
+Use a private test daemon with plugins enabled and relay disabled. The [Web trial](docs/phase-5.3.1-verification.md) used Paseo 0.19.2 and Node 22.22.0 on Ubuntu. Set `TRIAL_HOME` to the absolute home of that running daemon. Check the home and listening address in the status output before installing.
+
+```bash
+git clone --branch phase-5.3.1-command https://github.com/kasparsj/paseo-matron.git
+cd paseo-matron
+paseo daemon status --home "${TRIAL_HOME:?Set TRIAL_HOME to the test daemon home}" --json
+```
+
+```bash
+paseo plugin install --home "$TRIAL_HOME" "$PWD"
+paseo plugin ls --home "$TRIAL_HOME" paseo-matron
+```
+
+Check that the plugin is running. Open Paseo on that host and allow the plugin if prompted. Keep the checkout in place. If you already installed this checkout by path, update it and run `paseo plugin reload --home "${TRIAL_HOME:?}" paseo-matron`.
+
+See the [dashboard usage guide](docs/usage.md) for workspace navigation and troubleshooting. [Connecting a remote Journal](#read-a-disposable-matron-journal) is optional and changes the Journal for everyone on the host.
+
+## Project history
+
 **Phase 1 passed on a disposable Ubuntu daemon.** The Journal, six coordinator tools and read-only dashboard ran in Paseo. The manual trial used scripted agents, simulated approvals and PR facts. See the [results and limits](docs/phase-1-results.md). The bundled Bridge code comes from a [pinned public upstream revision](docs/upstream-bridge.md).
 
 **Phase 2.5 adds local operator decisions and explicit worker dispatch.** The dashboard shows the exact scope, PR evidence and delivery state. A trusted operator can start or recover one Ubuntu Codex worker. There is no unattended launch or merge. The [integration trial](docs/phase-2.5-results.md) used the real Codex CLI with scripted model responses. See also the [Phase 2 implementation](docs/phase-2-results.md) and [independent transport trial](docs/phase-2-dispatch-results.md).
@@ -39,13 +67,7 @@ Fixture decisions carry no authority for real actions. Keep privileged actions m
 
 Use one disposable Ubuntu daemon with plugins enabled, relay disabled, an isolated home and a unique loopback address. The server requires built-in `node:sqlite`. The tested versions were Paseo 0.19.2 and Node 22.22.0. No new package dependencies were added. Local checks use the existing Paseo plugin SDK, Zod 4, TypeScript 5.9, Node 22 and React 19 declarations, React Native 0.81.5 declarations and TanStack React Query 5. See [tooling notes](docs/phase-1-results.md#local-tooling) before moving this directory.
 
-Run `npm test` and `npm run typecheck` from this folder. For a trusted fixture, verify the home and root `pluginsEnabled` flag before installing. The following commands target only the specified test home.
-
-```bash
-paseo daemon status --home "${TRIAL_HOME:?}" --json
-paseo plugin install --home "$TRIAL_HOME" "$PWD"
-paseo plugin ls --home "$TRIAL_HOME" paseo-matron
-```
+Run `npm test` and `npm run typecheck` from this folder. For installation, follow [Install the trial](#install-the-trial).
 
 In standalone mode, use the **Matron** sidebar item on that host. The dashboard is read-only. It refreshes every 15 seconds while visible. If a data read fails, it marks the last snapshot stale. If it cannot verify the selected backend, it hides the records. The database lives at `$TRIAL_HOME/paseo-matron/journal.sqlite`. Do not share a home between daemons or treat separate installations as synchronized.
 
