@@ -1,7 +1,9 @@
 // Optional Chrome trial. Point PLAYWRIGHT_MODULE at an existing absolute ESM entry.
 import assert from "node:assert/strict"
 import test from "node:test"
-import { mkdirSync, readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { createPaseoApi } from "@getpaseo/client"
 import { createHostClient } from "@getpaseo/client/node"
 import { backend, directory } from "../../server/backend.ts"
@@ -20,6 +22,8 @@ const close = page => page.getByLabel("Close plugin", { exact: true }).click()
 async function globalView(page) {
   await project(page).waitFor()
   assert.equal(await context(page).count(), 0)
+  assert.equal(await button(page, "Choose another").count(), 0)
+  assert.equal(await page.getByText(/Forget workspace mission|Forget project suggestion|Shortcuts expire/).count(), 0)
   assert.equal(await page.getByText(/Which edition|Draft ready|alice guide|Check examples/).count(), 0)
   return page.getByRole("link").filter({ hasText: /Project #/ }).allInnerTexts()
 }
@@ -30,19 +34,24 @@ for (const [surface, offset] of [["settings", -1000], ["dashboard", 1000]]) {
   })
 }
 
-async function setup(t, surface, offset) {
+async function setup(t, surface, offset, plugin) {
   const f = await journalFixture(t, { signed: true })
   const auditTrail = audit(f)
   const { pairs, devices, traffic } = auditTrail
   const before = f.counts()
   const original = await devices()
-  const daemon = await install(t, true)
+  const daemon = await install(t, true, plugin)
   const { home, listen, env, clients } = daemon
   const browser = await chromium.launch({ channel: "chrome", env, args: ["--disable-sync", "--disable-background-networking"] })
   clients.push(browser)
   const logs = []
   let writes = 0
-  const logout = Promise.withResolvers()
+  const logouts = new Map()
+  function nextLogout(page) {
+    const { promise, resolve } = Promise.withResolvers()
+    logouts.set(page, resolve)
+    return promise
+  }
   async function profile() {
     // browser.newPage creates a fresh browser context with independent storage.
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 }, colorScheme: "dark" })
@@ -50,9 +59,30 @@ async function setup(t, surface, offset) {
     page.on("console", event => logs.push(event.text()))
     page.on("pageerror", error => logs.push(error.message))
     page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
-      if (String(payload).includes('"action":"logout"')) logout.resolve()
+      if (String(payload).includes('"action":"logout"')) logouts.get(page)?.()
       if (/workspace\.metadata\.update\.request|agent\.create\.request|create_agent_request/.test(String(payload))) writes++
     }))
+    if (plugin) await page.addInitScript(() => {
+      // Chrome offline mode alone may leave an existing socket connected.
+      const sockets = new Set()
+      let failWorkspace
+      window.failNextLookup = id => { failWorkspace = id }
+      window.WebSocket = class extends WebSocket {
+        send(data) {
+          if (failWorkspace && String(data).includes("fetch_workspaces_request") && String(data).includes(failWorkspace)) {
+            failWorkspace = undefined
+            throw Error("Fixture lookup failure")
+          }
+          return super.send(data)
+        }
+        constructor(...args) {
+          super(...args)
+          sockets.add(this)
+          this.addEventListener("close", () => sockets.delete(this))
+        }
+      }
+      window.disconnectFixture = () => { for (const socket of sockets) socket.close() }
+    })
     await page.goto("http://" + listen)
     await page.getByText(/Paseo Matron \(paseo-matron\)/).waitFor()
     await Promise.all([button(page, "Allow").click(), button(page, "Skip setup").click()])
@@ -96,7 +126,7 @@ async function setup(t, surface, offset) {
   assert.equal((await devices()).length, original.length + 1)
   assert.equal((await devices(f.bob)).length, 2)
   assert.deepEqual(f.counts(), before)
-  return { ...auditTrail, ...daemon, a, b, f, logs, original, host, hostCode, before, local, sqlite, logout: logout.promise, writes: () => writes }
+  return { ...auditTrail, ...daemon, a, b, f, logs, original, host, hostCode, before, local, sqlite, nextLogout, writes: () => writes }
 }
 
 async function trial(t, surface, offset) {
@@ -179,9 +209,44 @@ async function trial(t, surface, offset) {
   assert.ok(!logs.some(text => text.includes(hostCode) || text.includes(viewerCode) || /alice release|Which edition/.test(text)))
 }
 
-test("workspace command keeps one signed dashboard and forgets context on every exit", async t => {
+const rememberProject = "Remember project for this session"
+const rememberMission = "Remember mission for this workspace"
+const missionRow = (page, mission) => page.getByText("#" + mission.num + " · " + mission.title, { exact: true })
+async function remember(page, label, action = "Save") {
+  await button(page, label).click()
+  await button(page, action).click()
+  await button(page, action).waitFor({ state: "hidden" })
+  await button(page, "Refresh").waitFor()
+}
+
+async function openMission(page, mission, traffic) {
+  await button(page, "Choose another").waitFor()
+  assert.equal(await button(page, "Back to project").count(), 0)
+  const start = traffic.length
+  await button(page, "Open").click()
+  await button(page, "Back to project").waitFor()
+  await missionRow(page, mission).waitFor()
+  assert.deepEqual(traffic.slice(start).filter(path => /^GET \/(projects|missions)/.test(path)), [
+    "GET /projects", "GET /projects/" + mission.project_id, "GET /missions/" + mission.id,
+  ])
+}
+
+async function hold(page, f, path, start) {
+  const held = Promise.withResolvers()
+  function intercept(req, res) {
+    if (req.url !== path) return
+    f.http.off("request", intercept)
+    const end = res.end.bind(res)
+    res.end = (...args) => { held.resolve(() => end(...args)); return res }
+  }
+  f.http.prependListener("request", intercept)
+  await start()
+  return Promise.race([held.promise, page.waitForTimeout(5000).then(() => assert.fail("Missing held read"))])
+}
+
+test("workspace shortcuts return to distinct missions at one path and stay private to one viewer", async t => {
   const { a, b, f, logs, original, host, hostCode, before, devices, pairs, reads, redacted, paseo, env,
-    clients, listen, info, file, traffic, local, sqlite, logout, writes } = await setup(t, "dashboard", 0)
+    clients, listen, info, file, traffic, local, sqlite, nextLogout, writes } = await setup(t, "dashboard", 0)
   const client = createHostClient(listen, {
     clientId: crypto.randomUUID(), clientType: "cli", reconnect: { enabled: false },
     localCredential: () => file("local-credential"),
@@ -215,12 +280,14 @@ test("workspace command keeps one signed dashboard and forgets context on every 
     assert.match(url.searchParams.get("param.lookup"), /^[0-9a-f-]{36}$/)
     return url.href
   }
-  async function signed(page, workspace) {
+  async function signed(page, workspace, offer = false) {
     const url = await command(page, workspace)
-    await project(page).waitFor()
+    if (offer) await button(page, "Choose another").waitFor()
+    else await project(page).waitFor()
     await context(page).waitFor()
     assert.ok((await context(page).innerText()).endsWith(workspace.current().title + " (" + workspace.id.slice(-8) + ")"))
-    assert.equal(await page.getByText(/Which edition|Draft ready|alice guide|Check examples/).count(), 0)
+    assert.equal(await page.getByText(/Which edition|Draft ready/).count(), 0)
+    if (!offer) assert.equal(await button(page, "Choose another").count(), 0)
     return url
   }
   const baseline = await globalView(a)
@@ -234,36 +301,70 @@ test("workspace command keeps one signed dashboard and forgets context on every 
   assert.deepEqual(pairs, { starts: 1, approvals: 1, claims: 1 })
   assert.ok(reads.length >= 3 && reads.every(device => device === host))
 
-  await b.goto(copied)
-  await locked(b).waitFor()
-  assert.equal(await context(b).count(), 0)
-  await close(b)
-  await command(b, beta)
-  await locked(b).waitFor()
-  await b.getByText(/Run Open Matron/).waitFor()
+  // Two manual selections per visit remain possible without saving.
+  const targets = [[beta, f.second], [alpha, f.alice.mission]]
+  for (const [workspace, mission] of targets) {
+    assert.notEqual(await signed(a, workspace), copied)
+    await project(a).click()
+    await missionRow(a, mission).click()
+    await button(a, "Back to project").waitFor()
+    await remember(a, rememberMission)
+    await close(a)
+  }
+  assert.deepEqual(f.counts(), before)
+  let answered
+  for (const [workspace, mission] of targets) {
+    const url = await signed(a, workspace, true)
+    if (workspace === alpha) {
+      await b.goto(url)
+      await locked(b).waitFor()
+      assert.equal(await context(b).count(), 0)
+    }
+    await openMission(a, mission, traffic)
+    logs.push(await a.evaluate(() => JSON.stringify([location.href, history.state, localStorage, sessionStorage])))
+    if (workspace === alpha) {
+      await a.getByText(/Which edition/).waitFor()
+      await a.getByText(/Draft ready/).waitFor()
+      assert.deepEqual(f.counts(), before)
+      await f.reply()
+      answered = f.counts()
+      assert.equal(answered.agent_spawn_requests, before.agent_spawn_requests)
+      await button(a, "Refresh").click()
+      await a.getByText("No pending questions.").waitFor()
+      assert.equal(await a.getByText(/Which edition|Fixture edition/).count(), 0)
+      await b.goto(a.url())
+      await locked(b).waitFor()
+    }
+    await close(a)
+  }
+  assert.deepEqual(pairs, { starts: 1, approvals: 1, claims: 1 })
+  assert.ok(reads.every(device => device === host))
   await button(b, "Authorize with Matron").click()
   const viewerCode = await code(b).innerText()
-  await b.clock.setSystemTime(new Date(Date.now() + 61_000))
   await f.alice.approve(viewerCode)
   const own = await globalView(b)
   await close(b)
   await button(b, "Matron").click()
   assert.deepEqual(await globalView(b), own)
   await close(b)
-  await signed(b, beta)
-  await close(b)
-
-  for (const [workspace, mission] of [[beta, "Check examples"], [alpha, "alice guide"]]) {
-    assert.notEqual(await signed(a, workspace), copied)
-    await project(a).click()
-    await a.getByText(new RegExp(" · " + mission + "$")).click()
-    await a.getByText("Back to project", { exact: true }).waitFor()
-    await close(a)
+  for (const [workspace] of targets) {
+    await signed(b, workspace)
+    await close(b)
   }
+  await signed(b, beta)
+  await project(b).click()
+  await remember(b, rememberProject)
+  const viewer = (await devices()).find(device => device !== host && !original.includes(device))
+  const unhold = await hold(b, f, "/projects/" + f.alice.project.id, () => button(b, "Refresh").click())
+  try { await f.alice.revoke(viewer) } finally { unhold() }
+  await locked(b).waitFor()
+  assert.equal(await button(b, "Forget project suggestion").count(), 0)
+  assert.equal(await context(b).count(), 0)
   await button(a, "Matron").click()
   assert.deepEqual(await globalView(a), baseline)
   await close(a)
-  await signed(a, alpha)
+  await signed(a, alpha, true)
+  assert.deepEqual((await beta.refresh()).metadata, snapshots[1].metadata)
   await alpha.archive()
   await context(a).waitFor({ state: "hidden" })
   assert.equal(await alpha.refresh(), null)
@@ -275,22 +376,14 @@ test("workspace command keeps one signed dashboard and forgets context on every 
   await close(a)
   await signed(a, alpha)
   // Sign out while the real Journal still holds the project response.
-  const held = Promise.withResolvers()
-  function intercept(req, res) {
-    if (req.url !== "/projects/" + f.alice.project.id) return
-    f.http.off("request", intercept)
-    const end = res.end.bind(res)
-    res.end = (...args) => { held.resolve(() => end(...args)); return res }
-  }
-  f.http.prependListener("request", intercept)
-  await project(a).click()
-  const release = await Promise.race([held.promise, a.waitForTimeout(5000).then(() => assert.fail("Missing project read"))])
+  const release = await hold(a, f, "/projects/" + f.alice.project.id, () => project(a).click())
   try {
     // Replace the command entry while the previous read is still pending.
     await close(a)
     await command(a, alpha)
     await a.getByText("Verifying access to projects…", { exact: true }).waitFor()
     assert.equal(await context(a).count(), 0)
+    const logout = nextLogout(a)
     await button(a, "Sign out").click()
     await locked(a).waitFor()
     await Promise.race([logout, a.waitForTimeout(3000).then(() => assert.fail("Logout waited for the project read"))])
@@ -312,7 +405,8 @@ test("workspace command keeps one signed dashboard and forgets context on every 
   assert.deepEqual(traffic.slice(boundary), [])
   assert.ok(local.equals(sqlite()))
   assert.deepEqual(pairs, { starts: 2, approvals: 2, claims: 2 })
-  assert.deepEqual(f.counts(), before)
+  assert.deepEqual(f.counts(), answered)
+  assert.equal((await f.call(f.alice.token, "/coordinator")).convo_id, f.alice.convo)
   assert.equal(writes(), 0)
   assert.equal((await client.fetchAgents()).entries.length, 0)
   assert.deepEqual((await alpha.refresh()).metadata, snapshots[0].metadata)
@@ -321,8 +415,205 @@ test("workspace command keeps one signed dashboard and forgets context on every 
     logs.push(await page.evaluate(() => JSON.stringify([location.href, history.state, localStorage, sessionStorage])))
   }
   redacted(logs)
+  for (const id of [f.alice.project.id, f.alice.mission.id, f.second.id]) assert.ok(!logs.some(text => text.includes(id)))
   assert.ok(!logs.some(text => text.includes(hostCode) || text.includes(viewerCode) ||
-    /alice release|Which edition|Draft ready|Trial Alpha|Trial Beta/.test(text)))
+    /alice release|alice guide|Check examples|Which edition|Draft ready|Trial Alpha|Trial Beta/.test(text)))
   for (const device of await devices()) if (!original.includes(device)) await f.alice.revoke(device)
   assert.deepEqual(await devices(), original)
+})
+
+// Install a temporary entry point for the parameter-update trial only.
+function mountedPlugin(t) {
+  const root = mkdtempSync(tmpdir() + "/mounted-")
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const file of ["package.json", "paseo-plugin.json", "index.client.tsx", "index.server.ts", "client", "server", "shared"])
+    cpSync(file, root + "/" + file, { recursive: true })
+  symlinkSync(process.cwd() + "/node_modules", root + "/node_modules")
+  cpSync("tests/connected/mounted.tsx", root + "/client/mounted.tsx")
+  const entry = readFileSync("index.client.tsx", "utf8").replace("export default function contribute", "function contribute")
+  writeFileSync(root + "/index.client.tsx", entry + `
+    import { mounted } from "./client/mounted.tsx"
+    export default client => contribute(mounted(client))
+  `)
+  return root
+}
+
+test("mounted commands recheck worktrees, project suggestions, moves and merges", async t => {
+  const { a, b, env, f, paseo, pairs, traffic, writes, original, devices } = await setup(t, "dashboard", 0, mountedPlugin(t))
+  const { alice, second } = f
+  const { project: other } = await f.call(alice.token, "/projects", { title: "Other release" }, 201)
+  const before = f.counts()
+  async function repository(parent, title) {
+    const path = env.HOME + "/" + parent + "/sample"
+    mkdirSync(path, { recursive: true })
+    const git = (...args) => execFileSync("git", args, { cwd: path, env })
+    git("init", "--quiet", "-b", "main")
+    git("-c", "user.email=fixture@example.invalid", "-c", "user.name=fixture", "commit", "--quiet", "--allow-empty", "-m", "initial")
+    return JSON.parse(await paseo("workspace", "create", "--path", path, "--isolation", "local", "--title", title, "--json"))
+  }
+  const repo = await repository("one", "Original")
+  const copy = await repository("two", "Copy")
+  const projects = JSON.parse(await paseo("project", "ls", "--json"))
+  const projectId = projects.find(p => p.path === env.HOME + "/one/sample").projectId
+  async function worktree(title) {
+    return JSON.parse(await paseo("workspace", "create", "--isolation", "worktree", "--project", projectId,
+      "--base", "main", "--new-branch", title, "--title", title, "--json"))
+  }
+  const alpha = await worktree("Alpha")
+  const beta = await worktree("Beta")
+  assert.equal(new Set([repo, copy, alpha, beta].map(item => item.workspaceId)).size, 4)
+  async function enter(page) {
+    await close(page)
+    await page.getByText("Alpha", { exact: true }).first().click()
+    await page.waitForURL(url => url.pathname.endsWith("/workspace/" + alpha.workspaceId))
+    await page.keyboard.press("Control+k")
+    await page.getByText("Open Matron for this workspace", { exact: true }).click()
+  }
+  await enter(b)
+  await b.getByText(/Run Open Matron/).waitFor()
+  await button(b, "Authorize with Matron").click()
+  const viewerCode = await code(b).innerText()
+  await b.clock.setSystemTime(new Date(Date.now() + 61_000))
+  await f.alice.approve(viewerCode)
+  await globalView(b)
+  await button(b, "Invoke Alpha").click()
+  await button(b, "Refresh").waitFor()
+  await b.getByText(/ · Alpha \(/).waitFor()
+  await project(b).click()
+  await remember(b, rememberProject)
+  const reconnect = await hold(b, f, "/projects/" + alice.project.id, () => button(b, "Refresh").click())
+  try {
+    await b.context().setOffline(true)
+    await b.evaluate(() => window.disconnectFixture())
+    await project(b).waitFor({ state: "hidden" })
+    assert.equal(await button(b, "Forget project suggestion").count(), 0)
+  } finally { reconnect() }
+  await b.context().setOffline(false)
+  await locked(b).waitFor()
+  await enter(a)
+  await project(a).waitFor()
+  const mount = await a.getByText(/^Mount /).innerText()
+  const invoke = title => button(a, "Invoke " + title).click()
+  const label = workspace => a.getByText(new RegExp(" · .* \\(" + workspace.workspaceId.slice(-8) + "\\)$"))
+  await label(alpha).waitFor()
+  await project(a).click()
+  await remember(a, rememberProject)
+  await missionRow(a, alice.mission).click()
+  await remember(a, rememberMission)
+  await invoke("Beta")
+  await label(beta).waitFor()
+  await a.getByText("Suggested project", { exact: true }).waitFor()
+  await button(a, "Open").click()
+  await missionRow(a, second).click()
+  await remember(a, rememberMission)
+  await invoke("Copy")
+  await label(copy).waitFor()
+  assert.equal(await button(a, "Choose another").count(), 0)
+  await project(a).click()
+  await remember(a, rememberProject)
+  await invoke("Original")
+  await label(repo).waitFor()
+  await button(a, "Choose another").click()
+  await a.getByText(/ · Other release$/).click()
+  await remember(a, rememberProject, "Cancel")
+  await invoke("Original")
+  await a.getByText(/ · alice release · open/).waitFor()
+  await button(a, "Choose another").click()
+  await a.getByText(/ · Other release$/).click()
+  await remember(a, rememberProject, "Replace")
+  await invoke("Copy")
+  await label(copy).waitFor()
+  await a.getByText(/ · alice release · open/).waitFor()
+  await invoke("Original")
+  await label(repo).waitFor()
+  await a.getByText(/ · Other release · open/).waitFor()
+  await button(a, "Forget project suggestion").click()
+  await project(a).waitFor()
+  await invoke("Alpha")
+  await openMission(a, alice.mission, traffic)
+  await paseo("workspace", "rename", alpha.workspaceId, "Renamed", "--json")
+  await a.getByText(/ · Renamed \(/).waitFor()
+  for (const [title, workspace, mission] of [["Beta", beta, second], ["Beta", beta, second], ["Renamed", alpha, alice.mission]]) {
+    const release = await hold(a, f, "/projects/" + alice.project.id, () => button(a, "Refresh").click())
+    try {
+      await invoke(title)
+      await button(a, "Back to project").waitFor({ state: "hidden" })
+      assert.equal(await a.getByText(/Which edition|Draft ready/).count(), 0)
+    } finally { release() }
+    await label(workspace).waitFor()
+    assert.equal(await a.getByText(/^Mount /).innerText(), mount)
+    await openMission(a, mission, traffic)
+  }
+  await button(a, "Replay").click()
+  await globalView(a)
+  assert.deepEqual(f.counts(), before)
+  await f.call(alice.token, "/missions/" + second.id + "/close", { summary: "Done" })
+  const closed = f.counts()
+  await invoke("Beta")
+  await a.getByText(/Check examples · closed/).waitFor()
+  await openMission(a, second, traffic)
+  await a.getByText(/^closed ·/).waitFor()
+  await invoke("Beta")
+  await button(a, "Choose another").click()
+  await project(a).click()
+  await missionRow(a, alice.mission).click()
+  // Fail the final workspace check after a valid signed mission read.
+  await button(a, rememberMission).click()
+  for (const action of ["Replace", "Open"]) {
+    const mission = action === "Replace" ? alice.mission : second
+    await button(a, action).waitFor()
+    const release = await hold(a, f, "/missions/" + mission.id, () => button(a, action).click())
+    try { await a.evaluate(id => window.failNextLookup(id), beta.workspaceId) }
+    finally { release() }
+    await a.getByText(/Paseo could not verify this workspace/).waitFor()
+    await globalView(a)
+    await invoke("Beta")
+    await a.getByText(/Check examples · closed/).waitFor()
+  }
+  await button(a, "Choose another").click()
+  await project(a).click()
+  await missionRow(a, alice.mission).click()
+  await remember(a, rememberMission, "Replace")
+  await invoke("Beta")
+  await openMission(a, alice.mission, traffic)
+  await button(a, "Forget workspace mission").click()
+  await invoke("Beta")
+  await project(a).waitFor()
+  assert.equal(await button(a, "Choose another").count(), 0)
+  await invoke("Renamed")
+  await button(a, "Choose another").waitFor()
+  assert.deepEqual(f.counts(), closed)
+  // Move after the project snapshot, before the exact mission read.
+  const resume = await hold(a, f, "/projects/" + alice.project.id, () => button(a, "Open").click())
+  try { await f.call(alice.token, "/missions/" + alice.mission.id, { project: other.id }, 200, "PATCH") }
+  finally { resume() }
+  const moved = f.counts()
+  await a.getByText(/That destination changed/).waitFor()
+  assert.equal(await button(a, "Back to project").count(), 0)
+  assert.equal(await button(a, "Forget workspace mission").count(), 0)
+  await invoke("Copy")
+  await button(a, "Choose another").waitFor()
+  assert.deepEqual(f.counts(), moved)
+  const release = await hold(a, f, "/projects", () => button(a, "Open").click())
+  try { await f.merge() } finally { release() }
+  const merged = f.counts()
+  await a.getByText(/That destination changed/).waitFor()
+  await a.getByRole("link", { name: /Survivor/ }).waitFor()
+  assert.equal(await button(a, "Forget project suggestion").count(), 0)
+  assert.equal(await button(a, "Back to projects").count(), 0)
+  await a.getByText(/ · Other release$/).click()
+  await remember(a, rememberProject)
+  const finish = await hold(a, f, "/projects/" + other.id, () => button(a, "Refresh").click())
+  try {
+    await button(a, "Switch to local Journal").click()
+    await button(a, "Use local Journal").press("Enter")
+    await a.getByText("Project dashboard", { exact: true }).waitFor()
+  } finally { finish() }
+  await button(a, "Refresh").click()
+  await button(a, "Refresh").waitFor()
+  assert.equal(await a.getByText(/Other release|Forget project suggestion/).count(), 0)
+  assert.deepEqual(pairs, { starts: 2, approvals: 2, claims: 2 })
+  assert.equal(writes(), 0)
+  assert.deepEqual(f.counts(), merged)
+  for (const device of await devices()) if (!original.includes(device)) await alice.revoke(device)
 })

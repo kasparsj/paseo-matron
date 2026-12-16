@@ -13,7 +13,7 @@ import { firstViewerRpc, viewerRpc } from "../shared/viewer.ts"
 import { createViewer } from "./proof.ts"
 import { firstProjects, logout, sameSource, type Approval, type DashboardSession } from "./approval.ts"
 import { JournalSwitch, useSelection } from "./journal-switch.tsx"
-import { matchesWorkspace, type WorkspaceNavigation, type WorkspaceRequest } from "./workspace.ts"
+import { matchesWorkspace, type Destination, type WorkspaceNavigation, type WorkspaceRequest } from "./workspace.ts"
 import type { NativeView } from "../shared/native.ts"
 import type { Project } from "../shared/model.ts"
 
@@ -333,7 +333,7 @@ type Target =
   | { action: "mission", id: string }
 type NativeControls = {
   authorize?: () => void, logout?: () => void, signedIn: boolean, hostDevice?: boolean,
-  navigate?: (target: Target) => void,
+  navigate?: (target: Target, projectId?: string) => void,
 }
 
 function currentTarget(view: NativeView): Target {
@@ -354,35 +354,81 @@ const hostWarning = "Revoking the host device in Matron blocks access for everyo
 const rerunWorkspaceCommand = "Run Open Matron for this workspace again once the dashboard is unlocked."
 type DashboardEntry = { version: number, lookup?: string }
 
-function WorkspaceContext({ request, hostLabel, theme, layout, show, discard }: Pick<PluginScreenProps, "theme" | "layout"> & {
-  request: WorkspaceRequest, hostLabel: string, show: boolean, discard: (request: WorkspaceRequest) => void,
+type ProjectView = Extract<NativeView, { kind: "project" }>
+type MissionView = Extract<NativeView, { kind: "mission" }>
+type VerifiedDestination = {
+  destination: Destination, project: ProjectView["project"], mission?: MissionView["mission"],
+}
+type Presentation = {
+  entry: DashboardEntry, workspace?: WorkspaceRequest, selection?: VerifiedDestination,
+  offer?: boolean, confirming?: boolean, notice?: string,
+}
+type DashboardAction = Target
+  | { action: "workspace", offer: boolean }
+  | { action: "destination", destination: Destination, mode: "select" | "review" | "save" | "open" }
+
+const missingDestination = "That destination changed or is no longer visible. Choose another project or mission."
+const accessDenied = "Matron could not verify access. Authorize again to continue."
+
+function sameDestination(a: Destination | undefined, b: Destination) {
+  return a?.projectId === b.projectId && a.missionId === b.missionId
+}
+
+function WorkspaceContext({ request, hostLabel, styles, show, discard }: {
+  request: WorkspaceRequest, hostLabel: string, styles: Styles, show: boolean,
+  discard: (request: WorkspaceRequest) => void,
 }) {
-  const styles = useStyles(theme, layout.compact)
-  const paseo = usePaseo()
   const workspace = useWorkspace(request.ref)
   const matches = workspace?.hostId === request.ref.hostId && matchesWorkspace(request, workspace)
-  const [verified, setVerified] = useState(false)
-
   useLayoutEffect(() => {
     if (!matches) discard(request)
   }, [matches, request, discard])
 
-  useEffect(() => {
-    let active = true
-    void Promise.resolve().then(async () => {
-      if (!active) return
-      const current = await paseo.workspaces.ref(request.ref).refresh()
-      if (!active) return
-      if (matchesWorkspace(request, current)) setVerified(true)
-      else discard(request)
-    }).catch(() => { if (active) discard(request) })
-    return () => { active = false }
-  }, [paseo, request, discard])
-
-  if (!show || !verified || !matches || !workspace) return null
+  if (!show || !matches || !workspace) return null
   return <Text style={styles.description}>
     {hostLabel} · {workspace.projectDisplayName} · {workspace.title ?? workspace.name} ({workspace.id.slice(-8)})
   </Text>
+}
+
+function ShortcutControls({ presentation, styles, busy, replacing, suggestion, pair, submit, forget, cancel }: {
+  presentation: Presentation, styles: Styles, busy: boolean, replacing: boolean, suggestion: boolean, pair: boolean,
+  submit: (action: DashboardAction) => void, forget: (kind: "project" | "mission") => void, cancel: () => void,
+}) {
+  const { selection, offer, confirming, notice } = presentation
+  const button = (label: string, action: () => void) => (
+    <Pressable key={label} accessibilityRole="button" disabled={busy} onPress={action} style={styles.button}>
+      <Text style={styles.copy}>{label}</Text>
+    </Pressable>
+  )
+  const destination = selection?.destination
+  const choose = (mode: "review" | "save" | "open") => {
+    if (destination) submit({ action: "destination", destination, mode })
+  }
+  return <View style={styles.statusBox}>
+    <Text style={styles.description}>Shortcuts expire when you sign out or reload.</Text>
+    {notice && <Text accessibilityRole="alert" style={styles.copy}>{notice}</Text>}
+    {selection && (offer || confirming) && <>
+      <Text style={styles.sectionTitle}>{offer ? (selection.mission ? "Saved workspace mission" : "Suggested project") : "Remember this destination"}</Text>
+      <Text style={styles.copy}>Project #{selection.project.num} · {selection.project.title} · {selection.project.state}</Text>
+      {selection.mission && <Text style={styles.copy}>
+        Mission #{selection.mission.num} · {selection.mission.title} · {selection.mission.state}
+      </Text>}
+    </>}
+    <View style={styles.filters}>
+      {offer && <>
+        {button("Open", () => choose("open"))}
+        {button("Choose another", () => submit({ action: "workspace", offer: false }))}
+      </>}
+      {confirming && <>
+        {button(replacing ? "Replace" : "Save", () => choose("save"))}
+        {button("Cancel", cancel)}
+      </>}
+      {selection && !offer && !confirming && button(selection.mission
+        ? "Remember mission for this workspace" : "Remember project for this session", () => choose("review"))}
+      {!confirming && suggestion && button("Forget project suggestion", () => forget("project"))}
+      {!confirming && pair && button("Forget workspace mission", () => forget("mission"))}
+    </View>
+  </View>
 }
 
 function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitch, entry, workspaceEntry,
@@ -392,17 +438,28 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
   discardWorkspace: (request?: WorkspaceRequest) => void,
 }) {
   const serverId = host.id
+  const styles = useStyles(theme, layout.compact)
+  const paseo = usePaseo()
   const request = useRpc(viewerRpc)
   const first = useRpc(firstViewerRpc)
   const read = useRpc(dashboardRpc)
-  const [result, setResult] = useState<NativeState>({ state: "denied" })
-  const [presented, setPresented] = useState(entry)
+  const [result, setResult] = useState<NativeState & { presentation?: Presentation }>({ state: "denied" })
   const [busy, setBusy] = useState(false)
   const active = useRef<object | null>(null)
   const inFlight = useRef(false)
   const session = useRef<DashboardSession | null>(null)
-  const latestEntry = useRef(entry)
-  useLayoutEffect(() => { latestEntry.current = entry }, [entry])
+  const workspace = workspaceEntry === "locked" ? undefined : workspaceEntry
+  const latest = useRef({ entry, workspace })
+  const discarded = useRef(new WeakSet<WorkspaceRequest>())
+  const [failedEntry, setFailedEntry] = useState<DashboardEntry>()
+  useLayoutEffect(() => { latest.current = { entry, workspace } }, [entry, workspace])
+  const dropWorkspace = useCallback((context: WorkspaceRequest, observedMismatch = true) => {
+    discarded.current.add(context)
+    if (observedMismatch && approval.marker(serverId) === context.marker) {
+      session.current?.shortcuts?.forget(context, "mission")
+    }
+    discardWorkspace(context)
+  }, [approval, serverId, discardWorkspace])
 
   const close = useCallback(() => {
     const current = session.current
@@ -417,6 +474,7 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
   const clear = useCallback((message?: string) => {
     close()
     discardWorkspace()
+    setFailedEntry(undefined)
     setBusy(false)
     setResult({ state: "denied", message })
   }, [close, discardWorkspace])
@@ -456,66 +514,162 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
     }
   }
 
-  const submit = useCallback(async (target: Target) => {
-    const { action, id } = target
+  const submit = useCallback(async (intent: DashboardAction, expected?: Pick<Presentation, "entry" | "workspace">) => {
     const current = session.current
-    const requested = latestEntry.current
-    if (!active.current || !current || inFlight.current) return
-    if (action !== "claim" && (!current.source || requested.version !== navigationVersion())) return
-    if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) {
-      clear(expired)
-      return
-    }
+    const mounted = active.current
+    const requested = latest.current
+    const context = requested.workspace
+    if (expected && (expected.entry !== requested.entry || expected.workspace !== context)) return
+    const claiming = intent.action === "claim"
+    const sameSession = () => active.current === mounted && session.current === current
+    const live = () => sameSession() && (claiming || (!!current?.source &&
+      requested === latest.current && requested.entry.version === navigationVersion() &&
+      (!context || (!discarded.current.has(context) && approval.marker(serverId) === context.marker))))
+    if (!mounted || !current || inFlight.current || !live()) return
+    if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) return clear(expired)
+
     inFlight.current = true
     setBusy(true)
     let done!: () => void
     current.reading = new Promise<void>(resolve => { done = resolve })
-    try {
+    const finish = (view: NativeView, selection: Omit<Presentation, "entry" | "workspace"> = {}) => {
+      if (!live()) return
+      setResult({ state: "ready", view, presentation: { entry: latest.current.entry, workspace: context, ...selection } })
+    }
+    const signed = async (target: Target) => {
+      if (!live()) return
+      const { action, id } = target
       const seq = current.seq + 1
       const signature = await current.viewer.sign(scope, current.id, seq, action, id)
-      if (!active.current || session.current !== current) return
-      if (action !== "claim" && !current.source) return
-      if (action !== "claim" && requested.version !== navigationVersion()) return
-      if (action !== "claim" && action !== "projects" && requested !== latestEntry.current) return
-      if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) return clear(expired)
-      current.seq = seq
-      const response = await request({ ...target, scope, session: current.id, seq, signature })
-      // A failed read must also lock a session parked during navigation.
-      const ready = response.state === "ready" && response.view.scope === scope &&
-        (action === "claim" ? response.view.kind === "projects" :
-          current.source && sameSource(response.view.source, current.source) && matchesTarget(response.view, target))
-      if (!ready && current.source) approval.invalidate(current)
-      if (!active.current || session.current !== current) return
+      if (!live()) return
       if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) {
         clear(expired)
-      } else if (ready) {
-        if (action === "claim") {
+        return
+      }
+      current.seq = seq
+      const response = await request({ ...target, scope, session: current.id, seq, signature })
+      if (!(response.state === "pending" && claiming) && (response.state !== "ready" || response.view.scope !== scope ||
+        (claiming ? response.view.kind !== "projects" : !current.source ||
+          !sameSource(response.view.source, current.source) || !matchesTarget(response.view, target)))) {
+        // A failed read must also lock a session parked during navigation.
+        throw Error(accessDenied)
+      }
+      if (!live()) return
+      if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) {
+        clear(expired)
+        return
+      }
+      return response
+    }
+    const getView = async (target: Target) => {
+      const response = await signed(target)
+      return response?.state === "ready" ? response.view : undefined
+    }
+    const verifyWorkspace = async (workspace: WorkspaceRequest) => {
+      if (workspace.ref.hostId !== serverId) {
+        dropWorkspace(workspace)
+        return false
+      }
+      let snapshot
+      try {
+        snapshot = await paseo.workspaces.ref(workspace.ref).refresh()
+      } catch {
+        if (live()) {
+          setFailedEntry(requested.entry)
+          dropWorkspace(workspace, false)
+        }
+        return false
+      }
+      if (!live()) return false
+      if (!matchesWorkspace(workspace, snapshot)) {
+        dropWorkspace(workspace)
+        return false
+      }
+      return true
+    }
+
+    try {
+      if (claiming) {
+        const response = await signed(intent)
+        if (!live()) return
+        if (response?.state === "pending") {
+          setResult(previous => previous.state === "pairing" ? { ...previous, pending: true } : previous)
+        } else if (response?.state === "ready") {
           current.source = response.view.source
           current.expiresAt = undefined
           if (!approval.activate(serverId, scope, current)) return clear()
-        } else if (requested.version !== navigationVersion() ||
-          (action !== "projects" && requested !== latestEntry.current)) return
-        setPresented(latestEntry.current)
-        setResult({ state: "ready", view: response.view })
-      } else if (response.state === "pending" && action === "claim") {
-        setResult(previous => previous.state === "pairing" ? { ...previous, pending: true } : previous)
-      } else {
-        clear("Matron could not verify access. Authorize again to continue.")
+          finish(response.view)
+        }
+        return
       }
+
+      const shortcuts = current.shortcuts
+      if (!context || !shortcuts) {
+        if (intent.action === "destination" || intent.action === "workspace") return
+        const view = await getView(intent)
+        if (view?.kind === "projects" && live()) shortcuts?.prune(view.projects.map(project => project.id))
+        if (view) finish(view)
+        return
+      }
+
+      if (!await verifyWorkspace(context) || !live()) return
+      const offering = intent.action === "workspace" && intent.offer
+      const destination = intent.action === "destination" ? intent.destination : offering ? shortcuts.get(context) : undefined
+      const projects = await getView({ action: "projects" })
+      if (!live() || projects?.kind !== "projects") return
+      shortcuts.prune(projects.projects.map(project => project.id))
+      if (!destination) return finish(projects)
+      if (!projects.projects.some(project => project.id === destination.projectId)) {
+        return finish(projects, { notice: missingDestination })
+      }
+
+      const freshSelection = async () => {
+        const view = await getView({ action: "projects" })
+        if (view?.kind !== "projects" || !live()) return
+        shortcuts.prune(view.projects.map(project => project.id))
+        finish(view, { notice: missingDestination })
+      }
+      const project = await getView({ action: "project", id: destination.projectId })
+      if (!live() || project?.kind !== "project") return
+      if (project.project.id !== destination.projectId || project.mergedFrom) {
+        shortcuts.invalidateProject(destination.projectId)
+        return await freshSelection()
+      }
+      let mission: MissionView | undefined
+      if (destination.missionId) {
+        if (project.missions.some(row => row.id === destination.missionId && row.project_id === destination.projectId)) {
+          const detail = await getView({ action: "mission", id: destination.missionId })
+          if (!live() || detail?.kind !== "mission") return
+          if (detail.mission.project_id === destination.projectId) mission = detail
+        }
+        if (!mission) {
+          shortcuts.invalidateMission(destination)
+          return await freshSelection()
+        }
+      }
+      const selection = { destination, project: project.project, mission: mission?.mission }
+      const mode = intent.action === "destination" ? intent.mode : undefined
+      if (mode === "save" || mode === "open") {
+        if (!await verifyWorkspace(context) || !live()) return
+        if (mode === "open" && !sameDestination(shortcuts.get(context), destination)) return finish(projects)
+        if (mode === "save") shortcuts.remember(context, destination)
+      }
+      finish(offering ? projects : mission ?? project, {
+        selection, offer: offering, confirming: mode === "review",
+        notice: mode === "save" ? (mission ? "Workspace mission saved for this session." : "Project suggestion saved for this session.") : undefined,
+      })
     } catch {
       approval.invalidate(current)
-      if (active.current && session.current === current) {
-        clear("Matron could not verify access. Authorize again to continue.")
-      }
+      if (sameSession()) clear(accessDenied)
     } finally {
       current.reading = undefined
       done()
-      if (active.current && session.current === current) {
+      if (sameSession()) {
         inFlight.current = false
         setBusy(false)
       }
     }
-  }, [approval, serverId, scope, request, clear, navigationVersion])
+  }, [approval, serverId, scope, request, clear, navigationVersion, paseo, dropWorkspace])
 
   useEffect(() => {
     active.current = {}
@@ -539,13 +693,14 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
       if (resumed) {
         session.current = resumed
         setResult({ state: "opening" })
+        inFlight.current = true
         setBusy(true)
         // Let any signed request from the previous screen settle before advancing its counter.
         await resumed.reading
         if (!mounted || session.current !== resumed) return
-        if (!resumed.source) return clear("Matron could not verify access. Authorize again to continue.")
+        if (!resumed.source) return clear(accessDenied)
+        inFlight.current = false
         setBusy(false)
-        await submit({ action: "projects" })
         return
       }
       const saved = approval.take(serverId, scope)
@@ -567,8 +722,7 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
         if (!approval.activate(serverId, scope, current)) return clear()
         inFlight.current = false
         setBusy(false)
-        setPresented(latestEntry.current)
-        setResult({ state: "ready", view })
+        setResult({ state: "ready", view, presentation: { entry: latest.current.entry } })
       } catch {
         if (live()) clear("Could not verify first access. Authorize this dashboard separately. " + hostWarning)
       }
@@ -591,39 +745,81 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
     return approval.schedule(() => { void submit({ action: "claim" }) }, 2000)
   }, [approval, busy, result, submit])
 
-  const view = result.state === "ready" && session.current?.source &&
-    presented.version === entry.version && (result.view.kind === "projects" || presented === entry) ? result.view : undefined
+  const presented = result.state === "ready" && session.current?.source && result.presentation?.entry === entry &&
+    result.presentation.workspace === workspace && (!workspace || !discarded.current.has(workspace)) ? result.presentation : undefined
+  const view = presented && result.state === "ready" ? result.view : undefined
   useEffect(() => {
-    if (!busy && !view && session.current?.source) void submit({ action: "projects" })
-  }, [entry, view, busy, submit])
+    if (!busy && !view && session.current?.source) {
+      void submit(workspace ? { action: "workspace", offer: true } : { action: "projects" }, { entry, workspace })
+    }
+  }, [entry, workspace, view, busy, result.state, submit])
 
+  const refresh = useCallback(() => {
+    if (!view || !presented) return
+    if (presented.offer) void submit({ action: "workspace", offer: true }, presented)
+    else if (presented.selection) void submit({
+      action: "destination", destination: presented.selection.destination, mode: presented.confirming ? "review" : "select",
+    }, presented)
+    else void submit(currentTarget(view), presented)
+  }, [view, presented, submit])
   useEffect(() => {
-    if (!view) return
-    return approval.schedule(() => { void submit(currentTarget(view)) }, 15000)
-  }, [approval, view, submit])
+    if (view && !busy) return approval.schedule(refresh, 15000)
+  }, [approval, view, busy, refresh])
 
+  function updatePresentation(next: Presentation) {
+    setResult(previous => previous.presentation === presented ? { ...previous, presentation: next } : previous)
+  }
+  const shortcuts = session.current?.shortcuts
+  const suggestion = workspace && shortcuts?.suggestion(workspace)
+  const pair = workspace && shortcuts?.get(workspace)
+  const selected = presented?.selection?.destination
+  const replacing = !!(selected && (selected.missionId ? pair?.missionId && !sameDestination(pair, selected)
+    : suggestion && suggestion !== selected.projectId))
   const workspaceContext = workspaceEntry === "locked" ? rerunWorkspaceCommand :
-    workspaceEntry && approval.marker(serverId) === workspaceEntry.marker
-      ? <WorkspaceContext key={entry.lookup} request={workspaceEntry} hostLabel={host.label} theme={theme}
-        layout={layout} show={!!view} discard={discardWorkspace} />
-      : undefined
+    workspace && shortcuts && approval.marker(serverId) === workspace.marker ? <>
+      <WorkspaceContext key={entry.lookup} request={workspace} hostLabel={host.label} styles={styles}
+        show={!!view} discard={dropWorkspace} />
+      {presented && <ShortcutControls presentation={presented} styles={styles} busy={busy}
+        suggestion={!!suggestion} pair={!!pair?.missionId} replacing={replacing}
+        submit={intent => { void submit(intent, presented) }}
+        forget={kind => {
+          if (inFlight.current || latest.current.entry !== entry || latest.current.workspace !== workspace || discarded.current.has(workspace) ||
+            entry.version !== navigationVersion() || approval.marker(serverId) !== workspace.marker) return
+          shortcuts.forget(workspace, kind)
+          if (presented.offer && !!presented.selection?.mission === (kind === "mission")) {
+            updatePresentation({ entry, workspace })
+          } else updatePresentation({ ...presented, notice: undefined })
+        }}
+        cancel={() => updatePresentation({ ...presented, confirming: false })} />}
+    </> : failedEntry === entry && view?.kind === "projects" ? (
+      <Text accessibilityRole="alert" style={styles.warning}>
+        Paseo could not verify this workspace. Run Open Matron for this workspace again to retry.
+      </Text>
+    ) : undefined
   return <NativeDashboard theme={theme} layout={layout} scope={scope}
     result={result.state === "ready" && !view ? { state: "opening" } : result}
     refreshing={busy} journalSwitch={journalSwitch} workspaceContext={workspaceContext}
-    refresh={() => { if (view) void submit(currentTarget(view)) }}
+    hideProjects={presented?.offer} refresh={refresh}
     controls={{
       authorize: () => { void authorize() },
       signedIn: !!session.current?.source,
       hostDevice: session.current?.hostDevice,
       logout: () => clear(session.current?.hostDevice ? "Signed out. " + hostWarning :
         "Signed out. Revoke any unused dashboard device in Matron."),
-      navigate: target => { void submit(target) },
+      navigate: (target, projectId) => {
+        if (!presented) return
+        if (workspace && target.action === "project") {
+          void submit({ action: "destination", mode: "select", destination: { projectId: target.id } }, presented)
+        } else if (workspace && target.action === "mission" && projectId) {
+          void submit({ action: "destination", mode: "select", destination: { projectId, missionId: target.id } }, presented)
+        } else void submit(target, presented)
+      },
     }} />
 }
 
-export function NativeDashboard({ theme, layout, scope, result, refresh, refreshing, controls, journalSwitch, workspaceContext }: Pick<PluginScreenProps, "theme" | "layout"> & {
+export function NativeDashboard({ theme, layout, scope, result, refresh, refreshing, controls, journalSwitch, workspaceContext, hideProjects }: Pick<PluginScreenProps, "theme" | "layout"> & {
   scope: string, result: NativeState, refresh: () => void, refreshing: boolean, controls?: NativeControls, journalSwitch?: ReactNode,
-  workspaceContext?: ReactNode,
+  workspaceContext?: ReactNode, hideProjects?: boolean,
 }) {
   const styles = useStyles(theme, layout.compact)
   const data = "view" in result && result.view.scope === scope ? result.view : null
@@ -692,7 +888,7 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
         {data.kind === "projects" && !projects.length && <Text style={styles.copy}>No visible projects.</Text>}
         {data.kind === "project" && data.mergedFrom &&
           <Text style={styles.copy}>Project #{data.mergedFrom.num} merged into #{data.project.num}.</Text>}
-        {projects.map(p => <View key={p.id} style={styles.statusBox}>
+        {!hideProjects && projects.map(p => <View key={p.id} style={styles.statusBox}>
           <Text style={data.kind === "projects" && controls?.navigate ? styles.link : styles.projectTitle}
             accessibilityRole={data.kind === "projects" && controls?.navigate ? "link" : undefined}
             onPress={data.kind === "projects" && !refreshing && controls?.navigate
@@ -707,7 +903,7 @@ export function NativeDashboard({ theme, layout, scope, result, refresh, refresh
               <Text style={data.kind === "project" && controls?.navigate ? styles.link : styles.cardTitle}
                 accessibilityRole={data.kind === "project" && controls?.navigate ? "link" : undefined}
                 onPress={data.kind === "project" && !refreshing && controls?.navigate
-                  ? () => controls.navigate?.({ action: "mission", id: m.id }) : undefined}>#{m.num} · {m.title}</Text>
+                  ? () => controls.navigate?.({ action: "mission", id: m.id }, data.project.id) : undefined}>#{m.num} · {m.title}</Text>
               <Text style={styles.copy}>{m.state} · {m.status ?? "Status unavailable"}</Text>
             </View>)}
             {data.kind === "mission" && <Group styles={styles} label="Linked conversations">

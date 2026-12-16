@@ -136,6 +136,16 @@ export async function journalFixture(t, { signed = false } = {}) {
   async function answer() {
     await call(alice.token, "/items/" + question.id + "/close", { resolution: "answered" })
   }
+  // A separate native fixture client replies. Closing an item is a different operation.
+  async function reply() {
+    const path = "/items/" + question.id
+    const { comment } = await call(alice.token, path + "/comments", { body: "Fixture edition" }, 201)
+    const thread = await call(alice.token, path)
+    assert.equal(thread.item.awaiting, "agent")
+    assert.equal(thread.item.state, "open")
+    assert.equal(thread.comments.at(-1).id, comment.id)
+    assert.equal(comment.author, "user")
+  }
   async function edit() {
     await call(alice.native, "/missions/" + alice.mission.id,
       { status: "Native edit", convo_id: alice.convo }, 200, "PATCH")
@@ -146,5 +156,5 @@ export async function journalFixture(t, { signed = false } = {}) {
     return project
   }
   return { base, http, alice, bob, integration, hidden, secret, second, question, milestone,
-    call, answer, edit, merge, counts }
+    call, answer, reply, edit, merge, counts }
 }

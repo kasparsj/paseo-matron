@@ -7,7 +7,7 @@ Paseo Matron is a Paseo plugin for coordinating work across repositories and mac
 If the plugin is installed, open a workspace on its Paseo host. In **Command Center** (Ctrl+K on Ubuntu Web), choose **Open Matron for this workspace**. You can also open **Matron** in the sidebar for the full dashboard.
 
 - **Local SQLite** opens the host’s local records. A new Journal starts empty. No Matron account is needed.
-- **Remote Matron Journal** opens your visible projects. If the dashboard is locked, authorize it in Matron, return to the workspace and run the command again. Select a project, then a mission.
+- **Remote Matron Journal** opens your visible projects. If the dashboard is locked, authorize it in Matron, return to the workspace and run the command again. Select a project, then a mission. You can remember either choice for this session. On return, select **Open** or **Choose another**.
 
 ### Install the trial
 
