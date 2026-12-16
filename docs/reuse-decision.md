@@ -1,5 +1,7 @@
 # Which Matron code should the Paseo plugin include?
 
+**Scope update.** The standalone design below remains available for Paseo-only users. See the [Phase 5 plan](connected-journal.md) for existing Matron installations.
+
 **Recommendation for the first release, 16 December 2026** — Include the tested Matron Bridge modules unchanged in the plugin server. Give them a small adapter backed by one Paseo-owned Journal on Ubuntu. Keep the existing Matron Journal service out of the first release. This assumes a user can start work from a Paseo conversation without a separate Matron account or client.
 
 ## Evidence behind the decision

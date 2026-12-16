@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import type { PluginHandlerContext } from "@getpaseo/plugin/server"
+import { transaction } from "./database.ts"
 import { decide, Dispatch } from "./dispatch.ts"
 import type { Journal } from "./journal.ts"
 import { localTransport } from "./local.ts"
@@ -32,23 +33,28 @@ export function answer(
 }
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex")
+const grantDigest = (scope: string, token: string) => hash(scope + ":" + token)
 
 // The operator owns the private Journal. Only the random bearer token travels
 // over RPC. A caller cannot choose or change the action, target or revision.
 export function grant(journal: Journal, reviewed: Review, action: Action) {
   const token = randomBytes(32).toString("hex")
-  journal.db.prepare("DELETE FROM operator_grants WHERE expires <= ?").run(Date.now())
-  journal.db.prepare("INSERT INTO operator_grants VALUES (?,?,?,?,?)")
-    .run(hash(token), reviewed.mission.num, hash(JSON.stringify(reviewed)), action, Date.now() + 30_000)
+  transaction(journal.db, scope => {
+    journal.db.prepare("DELETE FROM operator_grants WHERE expires <= ?").run(Date.now())
+    journal.db.prepare("INSERT INTO operator_grants VALUES (?,?,?,?,?)")
+      .run(grantDigest(scope, token), reviewed.mission.num, hash(JSON.stringify(reviewed)), action, Date.now() + 30_000)
+  })
   return token
 }
 
 export function forget(journal: Journal, token: string) {
-  journal.db.prepare("DELETE FROM operator_grants WHERE digest=?").run(hash(token))
+  transaction(journal.db, scope =>
+    journal.db.prepare("DELETE FROM operator_grants WHERE digest=?").run(grantDigest(scope, token)))
 }
 
 export async function execute(journal: Journal, paseo: PluginHandlerContext["paseo"], token: string) {
-  const row = journal.db.prepare("DELETE FROM operator_grants WHERE digest=? RETURNING *").get(hash(token))
+  const row = transaction(journal.db, scope =>
+    journal.db.prepare("DELETE FROM operator_grants WHERE digest=? RETURNING *").get(grantDigest(scope, token)))
   if (!row || Number(row.expires) <= Date.now()) throw Error("Missing or expired operator grant")
   const reviewed = review(journal, Number(row.mission))
   if (hash(JSON.stringify(reviewed)) !== row.snapshot) throw Error("Stale operator review")

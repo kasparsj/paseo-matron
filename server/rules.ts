@@ -54,7 +54,7 @@ function merged(m: Mission, trial: boolean) {
   )
 }
 
-function open(a: Attempt) {
+export function open(a: Attempt) {
   return !a.report && a.creation !== "failed" && a.delivery !== "failed"
 }
 

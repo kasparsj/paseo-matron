@@ -12,7 +12,7 @@ Paseo Matron is a Paseo plugin for coordinating work across repositories and mac
 
 Paseo Matron is aimed at people who already use Paseo and want Matron’s project coordination workflow inside it. Paseo provides conversations, agent providers, workspaces, worktrees, messaging and runtime permission prompts.
 
-**If you already use Matron**, the plugin keeps its own project records. The current plan includes no import or synchronization of Matron projects, conversation history or approvals. Keep using Matron if you need those records, its dedicated apps or its signed approvals.
+**If you already use Matron**, a [private operator terminal](#read-a-disposable-matron-journal) can read existing projects, missions, questions and milestones on the tested public Journal. Answer in native Matron and repeat the read. **The connected dashboard denies every viewer** because Paseo 0.19.2 cannot establish which Matron account a caller may see. The default standalone workflow below still uses local SQLite offline. See the [implementation and release limits](docs/phase-5-implementation.md) and [connected mode design](docs/connected-journal.md).
 
 | Workflow | Matron today | Paseo Matron MVP | Later plans |
 | --- | --- | --- | --- |
@@ -47,7 +47,33 @@ paseo plugin install --home "$TRIAL_HOME" "$PWD"
 paseo plugin ls --home "$TRIAL_HOME" paseo-matron
 ```
 
-Use the **Matron** sidebar item on that host. The dashboard is read-only. It refreshes every 15 seconds while visible and retains the last successful data on a failed read. The database lives at `$TRIAL_HOME/paseo-matron/journal.sqlite`. Do not share a home between daemons or treat separate installations as synchronized.
+In standalone mode, use the **Matron** sidebar item on that host. The dashboard is read-only. It refreshes every 15 seconds while visible. If a data read fails, it marks the last snapshot stale. If it cannot verify the selected backend, it hides the records. The database lives at `$TRIAL_HOME/paseo-matron/journal.sqlite`. Do not share a home between daemons or treat separate installations as synchronized.
+
+### Read a disposable Matron Journal
+
+Use a dedicated private daemon home, outside the repository, controlled only by the operator. The terminal and daemon must be isolated from untrusted processes and agent shells. A paired agent credential **can write** in Matron. The reader stores it in a private file and makes only GET requests after pairing. Do not copy the code, credential, terminal output or home into chat or logs.
+
+Before pairing, install this version or reload it while still in standalone mode. Check that `paseo plugin ls --home "$TRIAL_HOME" paseo-matron` reports `running`. Older versions ignore backend changes. Close any older operator sessions.
+
+Start with `status` and resolve every open attempt before switching. Pair with the exact canonical HTTPS origin or a loopback fixture at `http://127.0.0.1:PORT`. Approve the displayed code as a dedicated ordinary agent in native Matron. Check the endpoint, account name, account ID and new device ID before confirming. Reload the plugin on that home after each switch.
+
+```bash
+node --experimental-strip-types server/connection.ts "${TRIAL_HOME:?}" status
+node --experimental-strip-types server/connection.ts "$TRIAL_HOME" pair "${JOURNAL_ORIGIN:?}" "${ACCOUNT_NAME:?}"
+npm run typecheck && paseo plugin reload --home "$TRIAL_HOME" paseo-matron
+node --experimental-strip-types server/connection.ts "$TRIAL_HOME" projects
+node --experimental-strip-types server/connection.ts "$TRIAL_HOME" project "${PROJECT_ID:?}"
+node --experimental-strip-types server/connection.ts "$TRIAL_HOME" mission "${MISSION_ID:?}"
+```
+
+Use the returned `pj_` and `ms_` IDs. Find the displayed record number in the same native account. Repeat the command to refresh. Unavailable optional collections appear as `null`. Access errors or outages return no records. No local tools, binding, decisions, dispatch or PR watches operate on connected records.
+
+To return, revoke the device in Matron, then run the following commands. Also revoke any device issued before a canceled or mismatched pairing. Returning to standalone forgets the local credential and restores the original SQLite records. It cannot revoke a remote device. Reopen the dashboard and Coordinator session after reload. If a PR check was in progress when you switched, use `recheck` to replace the discarded result.
+
+```bash
+node --experimental-strip-types server/connection.ts "${TRIAL_HOME:?}" standalone
+npm run typecheck && paseo plugin reload --home "$TRIAL_HOME" paseo-matron
+```
 
 ### Select the coordinator
 

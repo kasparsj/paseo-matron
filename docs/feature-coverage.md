@@ -1,6 +1,6 @@
 # Matron functionality in Paseo
 
-This is a scope assessment of the [three-phase roadmap](ROADMAP.md) on 16 December 2026. The [Phase 1 trial](phase-1-results.md) passed in an isolated Ubuntu environment. No production deployment was tested. The [reuse experiment](standalone-probe.md) tested code in isolation. The counts below describe planned behavior, independent of how much source code can be included.
+This is a scope assessment of the [original three-phase roadmap](ROADMAP.md) on 16 December 2026. The [Phase 1 trial](phase-1-results.md) passed in an isolated Ubuntu environment. No production deployment was tested. The [reuse experiment](standalone-probe.md) tested code in isolation. The counts below describe planned behavior, independent of how much source code can be included.
 
 ## What a user can expect
 
@@ -33,12 +33,16 @@ I classified the primary outcome of each procedure (`matron-bridge-private/coord
 | 70 Unseen | Outside | Open questions can be listed. No cross-device read history or digest of missed messages |
 | 80 Merge train or deploy handoff | Partial | Track review, scoped approval and actual merge. No merge queue management, deployment calendar or deployment execution |
 
+## Compatibility with existing Matron installations
+
+[Phase 5](phase-5-implementation.md) adds optional pairing and read-only access to existing projects and missions from a trusted operator terminal. SQLite remains the default. The connected dashboard denies every viewer until Paseo can verify individual access.
+
 ## What's outside the current roadmap
 
 - **Routine library.** None of the 11 Matron routines (`matron-bridge-private/coordinator/routines/`) is scheduled for an exact port. Briefings, status checks and stalled-work follow-up overlap. Daily sweeps, weekly project stories, unseen digests, deploy windows, disk alerts, context thresholds and spare-allowance optimization have no scheduled equivalent.
 - **Matron service and apps.** No import or synchronization of existing Matron projects, accounts, histories or approvals. No separate mobile or web client, Matron push delivery, voice, file viewer, transcript archive or full-text Journal search.
 - **Collaboration.** No contacts, sharing grants, cross-user rooms, federated Journals, repository visibility grants or agent file-transfer consent.
-- **Security and machine management.** No Matron device pairing, signed step-up approval keys, panic lock, account lockdown, protected-box policy, wake-on-LAN or fleet administration. A recorded decision does not confer any of those protections. Keep privileged actions manual until their authorization is verified.
+- **Security and machine management.** No general device administration, signed step-up approval keys, panic lock, account lockdown, protected-box policy, wake-on-LAN or fleet administration. A recorded decision does not confer any of those protections. Keep privileged actions manual until their authorization is verified.
 - **Memory and integrations.** The [Coordinator skill](phase-3-results.md) snapshots local preferences by scope at intake. A general memory service, external integration inbox and Matron's verified message citation API are outside scope.
 
 Paseo continues to provide conversations, providers, workspaces, worktrees, agent messaging and runtime permission prompts. The plugin will link these to work records. Native availability can vary by host. The plugin does not promise to reproduce Matron's behavior on those surfaces.

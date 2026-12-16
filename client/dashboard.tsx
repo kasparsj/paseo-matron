@@ -3,11 +3,12 @@ import {
   useHosts,
   useRpc,
 } from "@getpaseo/plugin/client"
-import { ExternalLink } from "@getpaseo/plugin/client/ui"
+import { ExternalLink, ScrollView } from "@getpaseo/plugin/client/ui"
 import { useQuery } from "@tanstack/react-query"
 import { type ReactNode, useMemo, useState } from "react"
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native"
+import { Pressable, StyleSheet, Text, View } from "react-native"
 import { dashboardRpc } from "../shared/dashboard.ts"
+import type { NativeView } from "../shared/native.ts"
 import type { Project } from "../shared/model.ts"
 
 type Mission = Project["missions"][number]
@@ -63,6 +64,7 @@ function useStyles(theme: PluginScreenProps["theme"], compact: boolean) {
       screen: { flex: 1, backgroundColor: colors.surface0 },
       content: { width: "100%", maxWidth: 1056, alignSelf: "center", padding: compact ? 16 : 28, gap: 20 },
       toolbar: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12 },
+      heading: { gap: 4, minWidth: 0, maxWidth: "100%", flexShrink: 1 },
       title: { color: colors.foreground, fontSize: 24, fontWeight: "700" },
       description: { color: colors.foregroundMuted, fontSize: 13, flexShrink: 1 },
       button: { minHeight: 40, justifyContent: "center", paddingHorizontal: 13, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 },
@@ -313,23 +315,108 @@ function MissionCard({ mission, navigation, styles }: { mission: Mission; naviga
   )
 }
 
+type NativeState =
+  | { state: "denied" | "unavailable" }
+  | { state: "ready" | "stale", view: NativeView }
+
+// The installed plugin can supply only denied or unavailable. Exercise records with synthetic views.
+export function NativeDashboard({ theme, layout, scope, result, refresh, refreshing }: Pick<PluginScreenProps, "theme" | "layout"> & {
+  scope: string, result: NativeState, refresh: () => void, refreshing: boolean,
+}) {
+  const styles = useStyles(theme, layout.compact)
+  const data = "view" in result && result.view.scope === scope ? result.view : null
+  const projects = data?.kind === "projects" ? data.projects : data?.kind === "project" ? [data.project] : []
+  const missions = data?.kind === "mission" ? [data.mission] : data?.kind === "project" ? data.missions : []
+  return (
+    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+      <View style={styles.toolbar}>
+        <View style={styles.heading}>
+          <Text accessibilityRole="header" style={styles.title}>Matron Journal</Text>
+          {data && <Text style={styles.description}>
+            {data.source.account} · {data.source.endpoint} · Last refresh {formatTime(data.refreshedAt)}
+          </Text>}
+        </View>
+        <Pressable accessibilityRole="button" disabled={refreshing} onPress={refresh} style={styles.button}>
+          <Text style={styles.copy}>{refreshing ? "Refreshing…" : "Refresh"}</Text>
+        </Pressable>
+      </View>
+      {!data && <View accessibilityRole="alert" style={styles.statusBox}>
+        <Text style={styles.sectionTitle}>{result.state === "denied" ? "Access denied" : "Journal unavailable"}</Text>
+        <Text style={styles.description}>{result.state === "denied"
+          ? "Paseo cannot verify your Matron account. Use native Matron or the private operator terminal."
+          : "Reconnect and refresh to check access."}</Text>
+      </View>}
+      {data && <>
+        {result.state === "stale" && <Text accessibilityRole="alert" style={styles.warning}>Offline · Showing stale data</Text>}
+        <Text style={styles.description}>Use these record numbers in native Matron. Answer questions there, then refresh.</Text>
+        {data.kind === "projects" && !projects.length && <Text style={styles.copy}>No visible projects.</Text>}
+        {data.kind === "project" && data.mergedFrom &&
+          <Text style={styles.copy}>Project #{data.mergedFrom.num} merged into #{data.project.num}.</Text>}
+        {projects.map(p => <View key={p.id} style={styles.statusBox}>
+          <Text style={styles.projectTitle}>Project #{p.num} · {p.title}</Text>
+          <Text style={styles.copy}>{p.state} · {p.status ?? "Status unavailable"}</Text>
+        </View>)}
+        {data.kind !== "projects" && <View style={styles.columns}>
+          <View style={styles.column}>
+            <Text style={styles.sectionTitle}>Missions</Text>
+            {!missions.length && <Text style={styles.description}>No visible missions.</Text>}
+            {missions.map(m => <View key={m.id} style={styles.card}>
+              <Text style={styles.cardTitle}>#{m.num} · {m.title}</Text>
+              <Text style={styles.copy}>{m.state} · {m.status ?? "Status unavailable"}</Text>
+            </View>)}
+            {data.kind === "mission" && <Group styles={styles} label="Linked conversations">
+              {!data.conversations?.length && <Text style={styles.description}>{data.conversations ? "None" : "Unavailable"}</Text>}
+              {data.conversations?.map(c => <Text key={c.id} style={styles.copy}>{c.title ?? c.id}</Text>)}
+            </Group>}
+          </View>
+          <View style={styles.column}>
+            <Group styles={styles} label="Questions waiting for you">
+              {!data.questions?.length && <Text style={styles.description}>{data.questions ? "No pending questions." : "Unavailable"}</Text>}
+              {data.questions?.map(q => <Text key={q.id} style={styles.copy}>#{q.num} · {q.title}</Text>)}
+            </Group>
+            <Group styles={styles} label={data.kind === "project" ? "Recent milestones" : "Milestones"}>
+              {!data.milestones?.length && <Text style={styles.description}>{data.milestones ? "None" : "Unavailable"}</Text>}
+              {data.milestones?.map(m => <Text key={m.id} style={styles.copy}>#{m.num} · {m.title}</Text>)}
+            </Group>
+          </View>
+        </View>}
+      </>}
+    </ScrollView>
+  )
+}
+
 export function DashboardScreen({ host, layout, navigation, theme }: PluginScreenProps) {
   const styles = useStyles(theme, layout.compact)
   const [filter, setFilter] = useState<Filter>("all")
   const readDashboard = useRpc(dashboardRpc)
   const hostStatus = useHosts().find(candidate => candidate.serverId === host.id)?.status
   const unavailable = hostStatus !== undefined && hostStatus !== "online"
-  const query = useQuery({
-    queryKey: ["journal-dashboard", host.id],
-    queryFn: () => readDashboard({}),
-    enabled: !unavailable,
-    networkMode: "always",
-    retry: false,
-    refetchInterval: 15000,
+  const policy = {
+    enabled: !unavailable, networkMode: "always", retry: false, gcTime: 0,
+    refetchInterval: 15000, refetchOnWindowFocus: "always", refetchOnReconnect: "always",
+  } as const
+  const selection = useQuery({
+    ...policy,
+    queryKey: ["journal-scope", host.id],
+    queryFn: () => readDashboard({ scopeOnly: true }),
   })
+  const scope = selection.data?.scope
+  const query = useQuery({
+    ...policy,
+    queryKey: ["journal-dashboard", host.id, scope],
+    queryFn: () => readDashboard({ scope }),
+    enabled: !unavailable && selection.data?.mode === "standalone",
+  })
+  const denied = selection.data?.mode === "connected" || query.data?.mode === "connected"
+  if (denied || selection.isError) {
+    return <NativeDashboard theme={theme} layout={layout} scope={scope ?? ""}
+      result={{ state: denied ? "denied" : "unavailable" }}
+      refresh={() => { void selection.refetch() }} refreshing={selection.isFetching} />
+  }
 
   const stale = unavailable || query.isError
-  const projects = query.data?.projects ?? []
+  const snapshot = query.data && "projects" in query.data && query.data.scope === scope ? query.data : undefined
+  const projects = snapshot?.projects ?? []
   const allMissions = projects.flatMap(project => project.missions)
   const filters = ["all", ...states, "questions"] as const
   const visible = projects.map(project => ({
@@ -342,10 +429,10 @@ export function DashboardScreen({ host, layout, navigation, theme }: PluginScree
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <View style={styles.toolbar}>
-        <View style={styles.group}>
+        <View style={styles.heading}>
           <Text accessibilityRole="header" style={styles.title}>Project dashboard</Text>
           <Text style={styles.description}>
-            {host.label} · {query.dataUpdatedAt ? "Last refresh " + formatTime(query.dataUpdatedAt) : "No refresh yet"}
+            {host.label} · Local SQLite · {query.dataUpdatedAt ? "Last refresh " + formatTime(query.dataUpdatedAt) : "No refresh yet"}
           </Text>
         </View>
         <Pressable
@@ -362,7 +449,7 @@ export function DashboardScreen({ host, layout, navigation, theme }: PluginScree
       {stale && (
         <View style={[styles.statusBox, styles.warningBox]} accessibilityRole="alert">
           <Text style={[styles.sectionTitle, styles.warning]}>
-            {query.data ? "Showing stale Journal data" : "Journal unavailable"}
+            {snapshot ? "Showing stale Journal data" : "Journal unavailable"}
           </Text>
           <Text style={styles.description}>
             {unavailable ? "Reconnect to the selected host to refresh." : "Journal data could not be refreshed. Try again."}
@@ -370,7 +457,7 @@ export function DashboardScreen({ host, layout, navigation, theme }: PluginScree
         </View>
       )}
 
-      {query.data ? (
+      {snapshot ? (
         <View style={styles.filters}>
           {filters.map(value => {
             const count = value === "all" ? allMissions.length : allMissions.filter(mission => (
@@ -391,7 +478,7 @@ export function DashboardScreen({ host, layout, navigation, theme }: PluginScree
         </View>
       ) : !stale && <Text style={styles.description}>Loading Journal…</Text>}
 
-      {query.data && visible.length === 0 && (
+      {snapshot && visible.length === 0 && (
         <View style={styles.statusBox}>
           <Text style={styles.copy}>{projects.length ? "No missions match this view." : "No projects recorded yet."}</Text>
         </View>

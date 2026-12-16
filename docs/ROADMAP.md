@@ -1,6 +1,6 @@
 # paseo-matron roadmap
 
-Phase 2.5 operator integration and Phase 3 Coordinator trial · 16 December 2026
+Phase 5 operator reads · 16 December 2026
 
 **Goal** — Give the user one place in Paseo to delegate work across repositories and machines. The coordinator should know what is running, what needs a decision, and what can start next, even after a conversation is replaced.
 
@@ -9,6 +9,8 @@ Phase 2.5 operator integration and Phase 3 Coordinator trial · 16 December 2026
 Phase 1 passed on a disposable Ubuntu daemon with scripted agents and fixture approvals and PR facts. See the [Ubuntu trial results](phase-1-results.md). The public Phase 1 build already uses [ten upstream Bridge files](upstream-bridge.md).
 
 ## Where the investigation stands
+
+The [Phase 5 operator trial](phase-5-verification.md) passed against a disposable public Journal. The connected dashboard denies every caller. Release 1 acceptance and [authenticated standalone acceptance](phase-4-acceptance.md) remain open.
 
 Start with the [manual trial plan](manual-trial.md). Use one Paseo-owned Journal on Ubuntu for the trial. The [independent Phase 2 checks](phase-2-dispatch-results.md) support one opening send over the tested Ubuntu Codex SDK route. The [operator trial](phase-2.5-results.md) used simulated terminal input and scripted model replies. The [Coordinator trial](phase-3-results.md) exercised the manual scenario separately. Keep privileged actions outside the plugin without an isolated operator account. Long-term Ubuntu availability remains untested.
 
@@ -77,9 +79,9 @@ A Matron project represents a goal that can span several repositories. A Paseo p
 | One central Journal on Ubuntu | Shared state with one writer responsible for consistency | Ubuntu must be reachable for new coordination decisions |
 | Existing Matron Journal service | Existing ordered event log, replay, deduplication and potential Matron app compatibility | Must validate authentication, conversation identity, API fit and deployment requirements |
 
-Use a small central store for the trial. Reconsider service reuse if Matron supports external mission origins and worker identities. Installing the same plugin twice does not synchronize its data.
+Keep standalone SQLite for Paseo-only users. Prioritize a connection to an existing Journal for Matron users. Select one authority per installation and keep its identity and permissions intact. See [connected mode](connected-journal.md).
 
-Keep credentials in server code. When the authority is unavailable, show the last known state as stale and defer new dependent launches until reconciliation. Do not copy entire session transcripts into Journal by default.
+Keep credentials in the private daemon home. Connected reads return no records during an outage. Standalone can mark a cached view stale while its backend remains selected. Do not copy entire session transcripts into Journal by default.
 
 ## Delivery plan
 
@@ -130,6 +132,24 @@ Follow the [implementation workflow](implementation-workflow.md) for build order
 - [ ] Run the full authenticated scenario from one request through independent review, replacement, operator decisions, verified merge, migration and a single return briefing.
 
 **Manual scenario passed separately.** The [Phase 3 results](phase-3-results.md) distinguish the scripted Journal scenario from local Paseo messaging. Managed dispatch owns its reservation and opening task. Reviewers and unqualified routes use authorized manual delegation. A decision alone never launches work. The end-to-end exit check remains open.
+
+### 4. Standalone acceptance
+
+Track the full authenticated run separately in [Phase 4 acceptance](phase-4-acceptance.md). A successful standalone run does not demonstrate connected mode.
+
+### 5. Existing Matron Journal
+
+See the [Phase 5 implementation workflow](phase-5-workflow.md) for parallel assignments, release order and acceptance checks.
+
+The [product review](phase-5-product-review.md) and [implementation plan](connected-journal.md) prioritize switching between apps without duplicating projects. The public server is the first compatibility target.
+
+- [x] Prove [pairing, shared mission updates and revocation](connected-journal-probe.md) against an isolated public Journal.
+- [x] Verify the endpoint, paired device and account in a private operator terminal. Test revocation, delayed responses, private records and switching back to unchanged standalone work.
+- [x] Read an existing project and pending question as the operator. A native fixture answer cleared the question on refresh with stable mission IDs, no launches and no coordinator change. See [Release 1 evidence](phase-5-implementation.md).
+- [ ] Establish server-verified Matron entitlement for each Paseo viewer. The installed plugin denies all connected dashboard callers. Only synthetic records have exercised the connected layout.
+- [ ] After viewer isolation passes, repeat the native question, interruption and recovery scenario in the authorized dashboard. Review publication separately.
+- [ ] Contribute one attributed milestone to an existing mission. Verify retries, interruption and ownership changes cannot duplicate it.
+- [ ] Close Paseo and continue in Matron. Reconnect and verify the same records. Reassess deeper automation only after that trial.
 
 ## Source material
 

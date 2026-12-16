@@ -1,5 +1,9 @@
 # Implementation workflow for phases 1–3
 
+See the [Phase 5 implementation workflow](phase-5-workflow.md) for parallel assignments, release order and acceptance checks.
+
+**Scope update.** The standalone design below remains available for Paseo-only users. See the [Phase 5 plan](connected-journal.md) for existing Matron installations.
+
 Build one plugin in small, testable steps. Start with a project that survives a reload. Add automatic dispatch only on routes with verified delivery. Package the coordinator instructions once the manual workflow works.
 
 Use the same [library, documentation and migration scenario](ROADMAP.md#what-the-user-should-experience) in all three phases. Change one thing at a time so a failed run tells us whether the problem is stored state, delivery or coordinator behavior.

@@ -94,7 +94,7 @@ test("entry matches the daemon identity and exposes a read-only dashboard", asyn
     const bound = await open({ request }, context("ubuntu"))
     assert.equal(bound.tools.length, 6)
     assert.deepEqual([...handlers.keys()].sort(), ["dashboard", "operator.execute"])
-    assert.deepEqual(handlers.get("dashboard")({}, context("ubuntu")), { projects: [] })
+    assert.deepEqual(handlers.get("dashboard")({}, context("ubuntu")), { mode: "standalone", scope: "default", projects: [] })
     await assert.rejects(handlers.get("operator.execute")({ token: "0".repeat(64) }, context("ubuntu")), /grant/)
   } finally {
     if (previous === undefined) delete process.env.PASEO_HOME

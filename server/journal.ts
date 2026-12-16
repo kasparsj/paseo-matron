@@ -15,7 +15,7 @@ import {
   type Plan,
   type Project,
 } from "../shared/model.ts"
-import { transaction } from "./database.ts"
+import { assertCurrent, transaction } from "./database.ts"
 import { apply, validateGraph, view } from "./rules.ts"
 
 type Header = Omit<Project, "missions" | "coordinator">
@@ -27,7 +27,7 @@ export class Journal {
   readonly db: DatabaseSync
   constructor(db: DatabaseSync) {
     this.db = db
-    db.exec(`
+    transaction(db, () => db.exec(`
       CREATE TABLE IF NOT EXISTS binding (singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS projects (num INTEGER PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS missions (num INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects(num), body TEXT NOT NULL);
@@ -38,10 +38,11 @@ export class Journal {
         digest TEXT PRIMARY KEY, mission INTEGER NOT NULL, snapshot TEXT NOT NULL, action TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS receipts (actor TEXT, request TEXT, payload TEXT NOT NULL, result TEXT NOT NULL,
         PRIMARY KEY(actor,request));
-    `)
+    `))
   }
 
   owner(): Coordinator | null {
+    assertCurrent(this.db)
     const row = this.db.prepare("SELECT body FROM binding").get()
     return row ? coordinator.parse(decode(row.body)) : null
   }

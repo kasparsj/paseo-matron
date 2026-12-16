@@ -7,7 +7,7 @@ import { createHostClient } from "@getpaseo/client/node"
 import { z } from "zod"
 import { operatorRpc } from "../shared/dashboard.ts"
 import { answer, forget, grant, review, type Action } from "./actions.ts"
-import { openDatabase } from "./database.ts"
+import { openDatabase, standalone } from "./database.ts"
 import { refreshPullRequest } from "./dispatch.ts"
 import { Journal } from "./journal.ts"
 
@@ -26,8 +26,9 @@ for (const path of [home, join(home, "paseo-matron")]) {
   if (dir.uid !== process.getuid?.() || !dir.isDirectory() || (dir.mode & 0o077))
     throw Error("Use a private daemon home owned by the operator")
 }
+const generation = standalone(home)
 const serverId = file("server-id")
-const journal = new Journal(openDatabase(home))
+const journal = new Journal(openDatabase(home, generation))
 type Review = ReturnType<typeof review>
 
 // Escape terminal controls and direction overrides in agent-written text.
@@ -48,6 +49,7 @@ async function confirm() {
 }
 
 async function invoke(snapshot: Review, action: Action) {
+  standalone(home, generation)
   if (process.platform !== "linux" || !/^ID=ubuntu$/m.test(readFileSync("/etc/os-release", "utf8")))
     throw Error("Manual route only")
   const { listen } = JSON.parse(file("paseo.pid"))

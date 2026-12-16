@@ -1,5 +1,7 @@
 # Can Paseo Matron reuse Matron Journal?
 
+**Scope update.** The standalone design below remains available for Paseo-only users. See the [Phase 5 plan](connected-journal.md) for existing Matron installations.
+
 Source inspection on December 16, 2026 covered `matron-journal-private` at `fb6407a46465` and the separate `matron-launch-approval-journal` worktree at `a657abe59749`. A [later runtime check](journal-adapter-probe.md) tested both revisions locally. Deployed versions remain unverified.
 
 **Decision for the first slice.** Use one Paseo-owned Journal store for the manual trial. The current Matron Journal API cannot create a mission for a Paseo-only origin. Revisit service reuse if there is a supported external identity and provenance contract that preserves Matron's authorization and continuation rules. Use the existing implementation and tests to specify the behavior we want to carry over.
