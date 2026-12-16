@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { randomUUID, subtle } from "node:crypto"
-import { createApproval, firstProjects } from "../../client/approval.ts"
+import { createApproval, firstProjects, logout } from "../../client/approval.ts"
 import { createViewer } from "../../client/proof.ts"
 import contribute from "../../index.server.ts"
 import { backend, binding, select } from "../../server/backend.ts"
@@ -427,6 +427,37 @@ test("a dropped Journal response discards first access even after service recove
   assert.deepEqual(f.pairs, { starts: 1, approvals: 1, claims: 1 })
   await enroll(f.b, first.scope, f.alice)
   assert.deepEqual(f.counts(), f.initial)
+})
+
+test("logout that overtakes an outstanding read closes the viewer after the read settles", async t => {
+  const f = await setup(t)
+  const { scope } = await f.commit()
+  const viewer = await createViewer()
+  const pending = await f.a.viewer({ action: "start", scope, publicKey: viewer.publicKey })
+  await f.alice.approve(pending.code)
+  const { session } = pending
+  const signed = async (seq, action) => ({
+    action, seq, scope, session, signature: await viewer.sign(scope, session, seq, action),
+  })
+  assert.equal((await f.a.viewer(await signed(1, "claim"))).state, "ready")
+  const read = await signed(2, "projects")
+  const settled = Promise.withResolvers()
+  const first = Promise.withResolvers()
+  const attempts = []
+  const closing = logout({ viewer, id: session, seq: 2, reading: settled.promise }, scope, async input => {
+    const reply = await f.a.viewer(input)
+    attempts.push({ input, state: reply.state })
+    first.resolve()
+    return reply
+  })
+  await Promise.race([first.promise, closing.then(() => assert.fail("Missing logout"))])
+  assert.equal(attempts[0].state, "denied")
+  assert.equal((await f.a.viewer(read)).state, "ready")
+  settled.resolve()
+  await closing
+  assert.deepEqual(attempts.map(a => a.state), ["denied", "closed"])
+  assert.deepEqual(attempts[0].input, attempts[1].input)
+  assert.deepEqual(await f.a.viewer(await signed(3, "projects")), denied)
 })
 
 for (const event of ["disconnect", "revocation", "replacement", "expiry", "logout"]) {

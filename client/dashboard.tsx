@@ -11,7 +11,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native"
 import { dashboardRpc } from "../shared/dashboard.ts"
 import { firstViewerRpc, viewerRpc } from "../shared/viewer.ts"
 import { createViewer } from "./proof.ts"
-import { firstProjects, sameSource, type Approval, type DashboardSession } from "./approval.ts"
+import { firstProjects, logout, sameSource, type Approval, type DashboardSession } from "./approval.ts"
 import { JournalSwitch, useSelection } from "./journal-switch.tsx"
 import { matchesWorkspace, type WorkspaceNavigation, type WorkspaceRequest } from "./workspace.ts"
 import type { NativeView } from "../shared/native.ts"
@@ -411,11 +411,7 @@ function ConnectedDashboard({ theme, layout, scope, host, approval, journalSwitc
     if (!current) return
     approval.invalidate(current)
     if (current.expiresAt !== undefined && current.expiresAt <= Date.now()) return
-    // Logout can invalidate a read that is still waiting on Journal.
-    const seq = ++current.seq
-    void current.viewer.sign(scope, current.id, seq, "logout")
-      .then(signature => request({ action: "logout", scope, session: current.id, seq, signature }))
-      .catch(() => {})
+    void logout(current, scope, request).catch(() => {})
   }, [approval, scope, request])
 
   const clear = useCallback((message?: string) => {

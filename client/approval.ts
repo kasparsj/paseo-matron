@@ -3,7 +3,7 @@ import {
   setupIntent,
   type FirstSession, type SetupIntent, type SetupReply, type SetupRequest, type SwitchReply,
 } from "../shared/switch.ts"
-import type { FirstViewerReply, FirstViewerRequest } from "../shared/viewer.ts"
+import type { FirstViewerReply, FirstViewerRequest, ViewerReply, ViewerRequest } from "../shared/viewer.ts"
 import type { Viewer } from "./proof.ts"
 
 type Target = Omit<Extract<SetupIntent, { action: "pair" }>, "action" | "publicKey">
@@ -227,6 +227,20 @@ export function createApproval() {
       for (const cleanup of cleanups) cleanup()
       cleanups.clear()
     },
+  }
+}
+
+export async function logout(current: DashboardSession, scope: string,
+  request: (input: ViewerRequest) => Promise<ViewerReply>) {
+  const { reading, id: session } = current
+  const seq = ++current.seq
+  const signature = await current.viewer.sign(scope, session, seq, "logout")
+  const input = { action: "logout", scope, session, seq, signature } as const
+  const reply = await request(input)
+  // Logout can overtake a read before the daemon accepts its counter.
+  if (reading && reply.state === "denied") {
+    await reading
+    await request(input)
   }
 }
 
